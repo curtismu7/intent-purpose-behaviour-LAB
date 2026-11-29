@@ -18,9 +18,9 @@ test('story and diagrams, every vertical: the response mask changes nothing', ()
     assert.deepEqual(maskDeep(story), story, `story ${vertical}`); checked += 1;
     for (const name of DIAGRAM_NAMES) { const d = buildDiagram(cast, name); assert.deepEqual(maskDeep(d), d, `diagram ${name} ${vertical}`); checked += 1; }
   }
-  assert.equal(checked, 12);
+  assert.equal(checked, 16);
   assert.deepEqual(DIAGRAM_NAMES, ['three-signals', 'obo', 'id-jag']);
-  assert.equal(Object.keys(VERTICALS).length, 3);
+  assert.equal(Object.keys(VERTICALS).length, 4);
 });
 
 test('token flows, both modes and every scenario: maskFlow changes nothing, the tokens stay raw, and the default mask WOULD change them (so the exemption is real)', () => {

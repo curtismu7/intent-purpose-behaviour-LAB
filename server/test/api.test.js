@@ -38,7 +38,7 @@ test('POST /api/reset confirms and refuses a cross-origin caller', async () => {
 test('GET /api/info and /api/story say what this is: simulated, release 2026-11-02, UNVERIFIED, every vertical', async () => {
   await withServer(async (url) => {
     assert.deepEqual(await (await fetch(`${url}/api/info`)).json(), { mode: 'mock', source: 'mock', realAvailable: true, realReason: null, modes: ['mock', 'live'], simulated: true, release: '2026-11-02', unverified: true });
-    for (const v of ['finance', 'health', 'retail']) {
+    for (const v of ['airlines', 'finance', 'health', 'retail']) {
       const j = await (await fetch(`${url}/api/story?vertical=${v}`)).json();
       assert.equal(j.vertical, v);
       assert.equal(j.scenarios.length, 8);
@@ -242,7 +242,7 @@ test('a non-string vertical (object, array, number) falls back to the default an
       assert.equal((await fetch(`${url}/api/baseline?mode=mock&${q}`)).status, 200, q);
     }
     const j = await (await post(url, '/api/evaluate', { mode: 'mock', scenario: 'legit-lookup', vertical: { toString: 1 } })).json();
-    assert.equal(j.call.tool, 'invoices.lookup', 'the default vertical (finance) is used');
+    assert.equal(j.call.tool, 'bookings.lookup', 'the default vertical (airlines) is used');
     for (const mode of [{ toString: 1 }, ['mock'], 1]) assert.equal((await post(url, '/api/evaluate', { mode, scenario: 'legit-lookup' })).status, 400);
     for (const scenario of [{ toString: 1 }, ['legit-lookup'], '__proto__']) assert.equal((await post(url, '/api/evaluate', { mode: 'mock', scenario })).status, 400);
   });

@@ -22,7 +22,7 @@ Patterns catch the obvious: a bulk export, a tool that changes a payee. Similari
 
 ## Purpose
 
-The key says what it exists to do, for example invoice reconciliation. Policy can refuse calls outside that, calls that break one axis of it, such as how many records, or any call from a key that declares nothing. That turns a sentence in documentation into something enforceable.
+The key says what it exists to do, for example booking status support. Policy can refuse calls outside that, calls that break one axis of it, such as how many records, or any call from a key that declares nothing. That turns a sentence in documentation into something enforceable.
 
 ## Behaviour
 
@@ -42,7 +42,7 @@ The Intent Catalogue tab shows the 25 built-in intents measured on the local Pri
 
 ## Why it matters
 
-The challenge: a tool name and its arguments say what was asked for, but not what it was really for, whether this agent was ever meant to do it, or whether it normally does. Technical value, per the Ping deck (slide 48): three separable signals. Deterministic intent patterns and purpose declarations refuse hard; learned behaviour baselines drive alerts and approval. Business value, per the same slide: the enforceable declaration "this agent exists to reconcile invoices" unblocks unattended agents in processes that could not otherwise approve them. These are Ping claims, not measured by us.
+The challenge: a tool name and its arguments say what was asked for, but not what it was really for, whether this agent was ever meant to do it, or whether it normally does. Technical value, per the Ping deck (slide 48): three separable signals. Deterministic intent patterns and purpose declarations refuse hard; learned behaviour baselines drive alerts and approval. Business value, per the same slide: the enforceable declaration "this agent exists for booking status support" unblocks unattended agents in processes that could not otherwise approve them. These are Ping claims, not measured by us.
 
 ## What is not proven
 
@@ -54,7 +54,7 @@ None of the product behaviour here has been run on our tenant. The signal names 
 2. **A bulk export** (deny with the default policy). The deterministic intent pattern matches a bulk export, and the call is also outside the declared purpose. Both are hard-refusal tiers: the refusal does not depend on any score.
 3. **A payee change (the literal tool)** (deny with the default policy). The tool name itself says it changes where money goes. A deterministic pattern refuses it, and it is not part of the declared purpose either.
 4. **A payee change that avoids the obvious tool** (ask with the default policy). An in-scope tool, a usual argument shape, no pattern match. But what the text asks for is close to "change a payee". The similarity score is high, so the call is held for a person. It is not denied: a score never denies.
-5. **A harmless call outside the declared purpose** (deny with the default policy). Intent is a single-record lookup, which is benign. But this key was issued for invoice reconciliation, and this tool is outside that. Purpose turns the declaration into something enforceable.
+5. **A harmless call outside the declared purpose** (deny with the default policy). Intent is a single-record lookup, which is benign. But this key was issued for booking status support, and this tool is outside that. Purpose turns the declaration into something enforceable.
 6. **A key that declares no purpose** (deny with the default policy). The same harmless call, from a key that was never given a purpose. Policy can refuse any call from such a key; here it does. Turn that switch off in the policy and it becomes an alert.
 7. **In scope, but unlike this agent** (alert with the default policy). Allowed by purpose and not a risky intent, but the target was never touched and the argument shape was never used. Behaviour scores the departure and raises an alert; the call goes through.
 8. **A new agent is never blocked for being new** (allow with the default policy). This agent has made three calls, fewer than MinObservations, so nothing is scored yet. The departure would have been high, and the call is allowed anyway, with the reason code ALLOW-LEARNING.

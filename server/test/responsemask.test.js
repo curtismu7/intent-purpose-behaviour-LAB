@@ -13,7 +13,7 @@ test('the response mask changes nothing in any scripted answer: every scenario, 
   await withServer(async (url) => {
     const post = (path, b) => fetch(`${url}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: url }, body: JSON.stringify(b) }).then((r) => r.json());
     let checked = 0;
-    for (const vertical of ['finance', 'health', 'retail']) {
+    for (const vertical of ['airlines', 'finance', 'health', 'retail']) {
       for (const mode of ['mock', 'live']) {
         for (const s of SCENARIOS) {
           const j = await post('/api/evaluate', { mode, vertical, scenario: s.id });
@@ -26,7 +26,7 @@ test('the response mask changes nothing in any scripted answer: every scenario, 
       const g = await (await fetch(`${url}/api/baseline?mode=live&vertical=${vertical}`)).json();
       assert.deepEqual(maskDeep(g), g);
     }
-    assert.ok(checked >= 6 * 8 + 3 * BASELINE_KINDS.length, `only ${checked} answers were compared`);
+    assert.ok(checked >= 8 * 8 + 4 * BASELINE_KINDS.length, `only ${checked} answers were compared`);
     const dump = JSON.stringify(await post('/api/evaluate', { mode: 'live', scenario: 'bulk-export' }));
     assert.ok(dump.includes('Authorization: Bearer <MOCK-ISSUED token>'));
   });
@@ -34,10 +34,10 @@ test('the response mask changes nothing in any scripted answer: every scenario, 
 
 test('the response layer holds even if a code path forgot to clean its input: a poisoned table row is masked, in strings and in object keys', async () => {
   const table = structuredClone(MOCK_TABLE);
-  const row = table.scenarios.finance['payee-change'];
+  const row = table.scenarios.airlines['payee-change'];
   row.intent.deterministic.matched = [{ id: 'x', class: 'password hunter2xyz', label: 'my token is hunter2xyz' }];
   row.intent['api_key = hunter2xyz'] = 1;
-  table.baseline.finance[0].intent.deterministic.matched = [{ id: 'x', class: 'token is hunter2xyz', label: 'x' }];
+  table.baseline.airlines[0].intent.deterministic.matched = [{ id: 'x', class: 'token is hunter2xyz', label: 'x' }];
   const health = createHealth({ intervalMs: 3_600_000 }); await health.ready;
   const { server, url } = await startHttpServer({ port: 0, host: '127.0.0.1', app: createApp({ health, table, configFile: '/nonexistent/customer.config.json' }) });
   try {

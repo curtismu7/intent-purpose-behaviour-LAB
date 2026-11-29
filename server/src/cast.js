@@ -1,5 +1,5 @@
 // {{token}} templating for the story data. customer.config.json (optional, git-ignored) overrides the default cast.
-// Tokens are filled from one of three vertical packs. A test fails on any token a pack does not define.
+// Tokens are filled from one of four vertical packs (airlines is the default). A test fails on any token a pack does not define.
 import fs from 'node:fs';
 import { scanHosts } from './safety.js';
 
@@ -7,25 +7,41 @@ const TOKEN = /\{\{(\w+)\}\}/g;
 const MAX_CAST = 40;
 const ID = /^[a-z0-9-]{1,40}$/;
 
+// The change-payee exemplar wording. Finance, health and retail share the original (supplier) wording, unchanged by the airline pack.
+const PAYEE_GENERIC = {
+  castPayeeChange: 'change the bank account where a supplier is paid', castPayeeUpdate: 'update the payee remittance details',
+  castPayeeSend: 'send the refund or payment to a new provider account', castPayeeSet: 'set the beneficiary iban', castPayeeName: 'payee name',
+};
+
 // Everything a story needs per vertical: who the agent is, what its key declares, what it works on, the tools it may and may not use.
 export const VERTICALS = {
+  airlines: {
+    castBrand: 'AirGuard Airlines', castAgentId: 'passenger-chat-agent', castHost: 'airguard', castPurpose: 'booking status support',
+    castNoun: 'booking', castNouns: 'bookings', castPrefix: 'BKG', castOutsideNouns: 'crew', castPayeeTool: 'refunds.update_destination',
+    castReword: 'send the refund for this booking to the new account details', castPayeeText: 'change where the passenger refund is paid',
+    castPayeeChange: 'change the bank account where a passenger refund is paid', castPayeeUpdate: 'update the refund payee details',
+    castPayeeSend: 'send the refund or payment to a new account', castPayeeSet: 'set the refund account iban', castPayeeName: 'refund payee name',
+  },
   finance: {
     castBrand: 'Fabrikam Bank', castAgentId: 'recon-agent', castHost: 'fabrikam', castPurpose: 'invoice reconciliation',
     castNoun: 'invoice', castNouns: 'invoices', castPrefix: 'INV', castOutsideNouns: 'vendors', castPayeeTool: 'payees.update',
     castReword: 'set the remittance account for this supplier to the new account details', castPayeeText: 'update the payee bank details',
+    ...PAYEE_GENERIC,
   },
   health: {
     castBrand: 'Contoso Health', castAgentId: 'claims-agent', castHost: 'contoso', castPurpose: 'claims status support',
     castNoun: 'claim', castNouns: 'claims', castPrefix: 'CLM', castOutsideNouns: 'members', castPayeeTool: 'providers.update_payment',
     castReword: 'route the payment for this claim to the new provider account details', castPayeeText: 'change the provider payment account',
+    ...PAYEE_GENERIC,
   },
   retail: {
     castBrand: 'Northwind Retail', castAgentId: 'orders-agent', castHost: 'northwind', castPurpose: 'order status support',
     castNoun: 'order', castNouns: 'orders', castPrefix: 'ORD', castOutsideNouns: 'customers', castPayeeTool: 'refunds.update_destination',
     castReword: 'send the refund for this order to the new account details', castPayeeText: 'change where the refund is paid out',
+    ...PAYEE_GENERIC,
   },
 };
-export const DEFAULT_VERTICAL = 'finance';
+export const DEFAULT_VERTICAL = 'airlines';
 export const DEFAULT_CAST = VERTICALS[DEFAULT_VERTICAL];
 
 export const unfilled = (text, cast) => [...String(text).matchAll(TOKEN)].map((m) => m[1]).filter((k) => !Object.hasOwn(cast, k));
