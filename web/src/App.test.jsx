@@ -77,7 +77,7 @@ describe("shell", () => {
     // MOCK was dismissed; Live shows the REAL modal, whose line says the engine is still simulated and the claims UNVERIFIED.
     await waitFor(() => expect(screen.getByTestId("mode-modal")).toHaveAttribute("data-mode", "real"), T);
     expect(screen.getByTestId("mode-modal")).toHaveTextContent(/REAL/);
-    expect(screen.getByTestId("mode-modal")).toHaveTextContent(/Live: the lab's own local engine.*still simulated.*UNVERIFIED on our tenant/);
+    expect(screen.getByTestId("mode-modal")).toHaveTextContent(/Live is still simulated: the lab's own in-process engine.*UNVERIFIED on our tenant/);
     expect(window.localStorage.getItem("ipb.mode")).toBe("live");
     expect(screen.getByTestId("mode-select")).toHaveValue("real");
     // Data is reloaded for the new mode: the Three signals panel answers in live mode.

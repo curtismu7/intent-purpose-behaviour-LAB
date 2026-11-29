@@ -33,8 +33,8 @@ export const TABS = [
 // when configured (the "Run the same call through live Privilege" AI Guard button, the console intent catalogue), so neither line overclaims "no tenant".
 const OPTIONAL_HOOKS = "except two optional owner-run hooks, live only when configured: the \"Run the same call through live Privilege\" button (the tenant's AI Guard) and the console intent catalogue";
 const MODE_LINES = {
-  mock: `Simulated: pure in-process tables, no real gateway, identity provider or tenant, ${OPTIONAL_HOOKS}. Every product claim is a Ping release claim, UNVERIFIED on our tenant (release 2026-11-02).`,
-  real: `Live: the lab's own local engine (real RS256 signing and verification), in-process and still simulated: no real gateway, identity provider or tenant, ${OPTIONAL_HOOKS}. Every product claim is a Ping release claim, UNVERIFIED on our tenant (release 2026-11-02).`,
+  mock: `Simulated: pure in-process tables, no real gateway, identity provider or tenant, ${OPTIONAL_HOOKS}. Every product claim is a Ping release claim, UNVERIFIED on our tenant.`,
+  real: `Live is still simulated: the lab's own in-process engine (real RS256 signing), no real gateway, identity provider or tenant, ${OPTIONAL_HOOKS}. Every product claim is a Ping release claim, UNVERIFIED on our tenant.`,
 };
 const PRESENTER_TALK = { signals: ["say-first", "three-signals", "tiers", "intent", "purpose", "unverified"], intents: ["intent", "catalogue"], "customer-intent": ["catalogue", "unverified"], baseline: ["behaviour"], obo: ["obo"], idjag: ["id-jag"], diagram: ["three-signals"] };
 const MODE_KEY = "ipb.mode";
