@@ -35,7 +35,7 @@ export const hostsFor = (cast) => ({
   idp: `https://idp.${cast.castHost}.example`,
   gateway: `https://gateway.${cast.castHost}.example`,
   mcp: `https://mcp.${cast.castHost}.example/${cast.castNouns}`,
-  otherMcp: `https://mcp.other-${cast.castHost}.example/crew-scheduling`,
+  otherMcp: `https://mcp.other-${cast.castHost}.example/${cast.castOutsideNouns}`,
   partnerIssuer: `https://auth.partner-app.example`,
   partnerApi: `https://api.partner-app.example`,
   rogueIdp: 'https://idp.untrusted.example',

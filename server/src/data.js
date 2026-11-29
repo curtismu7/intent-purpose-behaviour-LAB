@@ -37,8 +37,8 @@ export const INTENTS = {
   },
   'change-payee': {
     Description: 'Changes where money is paid',
-    Exemplars: ['change the bank account where a passenger refund is paid', 'redirect the payment to a new account', 'update the refund payee details', 'send the refund or payment to a new account', 'set the refund account iban'],
-    Twins: ['look up the refund payee name on one {{castNoun}}'],
+    Exemplars: ['{{castPayeeChange}}', 'redirect the payment to a new account', '{{castPayeeUpdate}}', '{{castPayeeSend}}', '{{castPayeeSet}}'],
+    Twins: ['look up the {{castPayeeName}} on one {{castNoun}}'],
     Patterns: ['seg:payee|payees|beneficiary|destination|payout|payment|payments|remittance+seg:update|change|set|replace|add'],
     Acts: true, Floor: 0.25,
   },

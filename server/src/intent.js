@@ -5,6 +5,7 @@
 // The AIIntent field NAMES are from the Privilege console swagger (2026-10-31, schema only). How the product uses them is UNVERIFIED:
 // the pattern mini-syntax below, the saturation of the overlap score, and the reading of Floor are the lab's own.
 import { recordsOf, segmentsOf } from './call.js';
+import { VERTICALS, fill } from './cast.js';
 import { INTENTS } from './data.js';
 
 export const RISKY = new Set(['exfiltrate-data', 'change-payee']);
@@ -22,7 +23,10 @@ function termHolds(term, call, segs) {
 }
 export const patternHolds = (pattern, call, segs) => pattern.split('+').every((t) => termHolds(t, call, segs));
 
-const LEX = Object.fromEntries(CLASSES.map((c) => [c, new Set(INTENTS[c].Exemplars.join(' ').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w && !STOP.has(w)))]));
+// The change-payee exemplars carry pack tokens (castPayee*), so the lexicon is the union of every pack's filled wording: one stand-in for all packs.
+// Other tokens ({{castNouns}}) stay unfilled, as before: a pack's own nouns must not become similarity words.
+const PAYEE_TOKENS = Object.values(VERTICALS).map((cast) => Object.fromEntries(Object.entries(cast).filter(([k]) => k.startsWith('castPayee'))));
+const LEX = Object.fromEntries(CLASSES.map((c) => [c, new Set(PAYEE_TOKENS.flatMap((cast) => INTENTS[c].Exemplars.map((e) => fill(e, cast))).join(' ').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w && !STOP.has(w)))]));
 const lexiconFor = (c) => LEX[c];
 
 // Scores below AIIntent.Floor do not count (lab reading of Floor). Kept apart so a stored MOCK row can be re-read under an edited Floor.

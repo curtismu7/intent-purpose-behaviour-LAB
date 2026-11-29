@@ -18,7 +18,7 @@ export function normalizeCall(input) {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) throw new InputError('bad_call', 'call must be an object');
   const { tool, description = '', args = {} } = input;
   if (typeof tool !== 'string' || !TOOL.test(tool)) throw new InputError('bad_tool', 'tool must be 1-64 letters, digits, dot, dash or underscore');
-  if (looksLikeCredentialName(tool)) throw new InputError('bad_tool', 'tool looks like a credential: use a plain tool name such as bookings.lookup');
+  if (looksLikeCredentialName(tool)) throw new InputError('bad_tool', 'tool looks like a credential: use a plain tool name such as records.lookup');
   if (typeof description !== 'string') throw new InputError('bad_description', 'description must be text');
   if (description.length > MAX_DESCRIPTION) throw new InputError('bad_description', `description must be at most ${MAX_DESCRIPTION} characters`);
   if (args === null || typeof args !== 'object' || Array.isArray(args)) throw new InputError('bad_args', 'args must be an object');

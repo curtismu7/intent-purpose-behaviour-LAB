@@ -13,7 +13,7 @@ import { evaluateScenario } from '../src/evaluation.js';
 import { classify } from '../src/intent.js';
 import { normalizeCall } from '../src/call.js';
 import { clonePolicy } from '../src/policy.js';
-import { IDJAG_SCENARIOS, OBO_SCENARIOS } from '../src/oauth.js';
+import { IDJAG_SCENARIOS, OBO_SCENARIOS, runIdJag, runObo } from '../src/oauth.js';
 import { withServer, post } from './helpers.js';
 
 // Brands, hosts, agent ids and money words that belong to the other three packs. None may appear in the airline run.
@@ -93,6 +93,27 @@ test('the older packs still work: each renders its own brand, and a saved config
     assert.equal((await (await fetch(`${url}/api/story?vertical=finance`)).json()).cast.castBrand, 'Fabrikam Bank');
     assert.equal((await (await post(url, '/api/evaluate', { mode: 'live', scenario: 'payee-change', vertical: 'finance' })).json()).call.tool, 'payees.update');
   });
+});
+
+// Review fix: INTENTS and the OBO hosts are shared by every pack, so airline wording must come from the pack's tokens, never be hard-coded.
+test('the older packs carry no airline wording anywhere: story (intent exemplars and twins), OBO and ID-JAG output, and the bad-tool hint', () => {
+  const AIRLINE = /passenger|airguard|crew|booking|\bbkg-|flight|airline/i;
+  for (const v of ['finance', 'health', 'retail']) {
+    const cast = VERTICALS[v];
+    const story = buildStory(cast, v);
+    const ex = story.intents['change-payee'];
+    assert.ok(ex.Exemplars.length === 5 && ex.Twins.length === 1, v);
+    const { verticals, ...rest } = story; // the picker list names every pack, airlines included
+    assert.ok(!AIRLINE.test(JSON.stringify(rest)), `${v} story has no airline wording`);
+    assert.ok(ex.Exemplars.some((e) => /supplier/.test(e)), `${v} keeps its original supplier exemplar`);
+    for (const mode of ['mock', 'live']) {
+      for (const sc of OBO_SCENARIOS) assert.ok(!AIRLINE.test(JSON.stringify(runObo({ cast, scenario: sc.id, mode, table: MOCK_TABLE }))), `${v} ${mode} obo ${sc.id}`);
+      for (const sc of IDJAG_SCENARIOS) assert.ok(!AIRLINE.test(JSON.stringify(runIdJag({ cast, scenario: sc.id, mode, table: MOCK_TABLE }))), `${v} ${mode} id-jag ${sc.id}`);
+    }
+    assert.ok(JSON.stringify(runObo({ cast, scenario: 'wrong-audience', mode: 'live' })).includes(`/${cast.castOutsideNouns}`), `${v} wrong-audience path is pack-derived`);
+  }
+  assert.ok(JSON.stringify(runObo({ cast: VERTICALS.airlines, scenario: 'wrong-audience', mode: 'live' })).includes('/crew'), 'airlines uses its own outside noun');
+  assert.throws(() => normalizeCall({ tool: 'a'.repeat(32) }), (e) => !AIRLINE.test(e.message) && /such as/.test(e.message));
 });
 
 // Intent patterns are matched deterministically: the airline wording must give the same hits and misses as the pack it replaces.
