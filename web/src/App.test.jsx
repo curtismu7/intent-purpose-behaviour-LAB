@@ -94,20 +94,31 @@ describe("shell", () => {
 });
 
 describe("mode modal on load", () => {
-  it("a lab already in Live shows MOCK until /api/info answers, then REAL, even after MOCK was dismissed", async () => {
+  it("a lab already in Live shows nothing until /api/info answers, then REAL (never a guessed MOCK)", async () => {
     await realFetch(`${base}/api/mode`, { method: "POST", headers: { "content-type": "application/json", origin: base }, body: '{"source":"real"}' });
     let release; const held = new Promise((r) => { release = r; });
     const passthrough = globalThis.fetch;
     globalThis.fetch = (u, init) => (typeof u === "string" && u.startsWith("/api/info") ? held.then(() => passthrough(u, init)) : passthrough(u, init));
     try {
       render(<App />);
-      expect((await screen.findByTestId("mode-modal")).dataset.mode).toBe("mock");
-      await userEvent.click(screen.getByTestId("mode-modal-ok"));
+      await screen.findByTestId("mode");
       expect(screen.queryByTestId("mode-modal")).toBeNull();
       release();
       await waitFor(() => expect(screen.getByTestId("mode-modal")).toHaveAttribute("data-mode", "real"), T);
       expect(screen.getByTestId("mode-modal")).toHaveTextContent(/UNVERIFIED on our tenant/);
+      // Neither line claims "no tenant" without naming the two optional owner-run hooks that can reach one.
+      expect(screen.getByTestId("mode-modal")).toHaveTextContent(/live Privilege.*console intent catalogue/);
     } finally { release(); globalThis.fetch = passthrough; }
+  }, 60000);
+
+  it("a failed /api/info leaves the modal closed", async () => {
+    const passthrough = globalThis.fetch;
+    globalThis.fetch = (u, init) => (typeof u === "string" && u.startsWith("/api/info") ? Promise.reject(new Error("down")) : passthrough(u, init));
+    try {
+      render(<App />);
+      await screen.findByTestId("verdict", {}, T);
+      expect(screen.queryByTestId("mode-modal")).toBeNull();
+    } finally { globalThis.fetch = passthrough; }
   }, 60000);
 });
 

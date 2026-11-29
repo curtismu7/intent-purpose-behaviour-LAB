@@ -29,10 +29,12 @@ export const TABS = [
   { id: "talk", label: "Talk track" },
 ];
 // Real-or-mock modal: "real" here is the lab's Live mode, its own local engine, so the REAL line says it is still simulated. Both lines carry the
-// claim label the old banner showed on every tab (the per-card claim tags stay).
+// claim label the old banner showed on every tab (the per-card claim tags stay), and both name the two owner-run hooks that are live in either mode
+// when configured (the "Run the same call through live Privilege" AI Guard button, the console intent catalogue), so neither line overclaims "no tenant".
+const OPTIONAL_HOOKS = "except two optional owner-run hooks, live only when configured: the \"Run the same call through live Privilege\" button (the tenant's AI Guard) and the console intent catalogue";
 const MODE_LINES = {
-  mock: "Simulated: pure in-process tables, no real gateway, identity provider or tenant. Every product claim is a Ping release claim, UNVERIFIED on our tenant (release 2026-11-02).",
-  real: "Live: the lab's own local engine (real RS256 signing and verification), loopback only, still simulated: no real gateway, identity provider or tenant. Every product claim is a Ping release claim, UNVERIFIED on our tenant (release 2026-11-02).",
+  mock: `Simulated: pure in-process tables, no real gateway, identity provider or tenant, ${OPTIONAL_HOOKS}. Every product claim is a Ping release claim, UNVERIFIED on our tenant (release 2026-11-02).`,
+  real: `Live: the lab's own local engine (real RS256 signing and verification), in-process and still simulated: no real gateway, identity provider or tenant, ${OPTIONAL_HOOKS}. Every product claim is a Ping release claim, UNVERIFIED on our tenant (release 2026-11-02).`,
 };
 const PRESENTER_TALK = { signals: ["say-first", "three-signals", "tiers", "intent", "purpose", "unverified"], intents: ["intent", "catalogue"], "customer-intent": ["catalogue", "unverified"], baseline: ["behaviour"], obo: ["obo"], idjag: ["id-jag"], diagram: ["three-signals"] };
 const MODE_KEY = "ipb.mode";
@@ -54,6 +56,7 @@ export default function App() {
   const [vertical, setVertical] = useState("finance");
   const [story, setStory] = useState(null);
   const [mode, setModeState] = useState(null);
+  const [modeKnown, setModeKnown] = useState(false); // true once /api/info answered or a switch succeeded: until then the modal shows nothing, not a guessed MOCK
   const [policy, setPolicy] = useState(null);
   const [error, setError] = useState(null);
   const [tab, setTab] = useState(hashParts().tab);
@@ -69,7 +72,7 @@ export default function App() {
   useEffect(() => { if (theme === "auto") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = theme; }, [theme]);
   useEffect(() => { applyFontSize(fontStep); try { localStorage.setItem("ipb.font", fontStep); } catch { /* storage blocked */ } }, [fontStep]);
 
-  useEffect(() => { getJson("/api/info").then((i) => setModeState((m) => m || savedMode() || i.mode), () => setModeState((m) => m || savedMode() || "mock")); }, []);
+  useEffect(() => { getJson("/api/info").then((i) => { setModeState((m) => m || savedMode() || i.mode); setModeKnown(true); }, () => setModeState((m) => m || savedMode() || "mock")); }, []);
   useEffect(() => {
     getJson(`/api/story?vertical=${encodeURIComponent(vertical)}`).then((j) => { setStory(j); setPolicy((p) => p || structuredClone(j.policyDefaults)); setError(null); }, (e) => setError(e.message));
   }, [vertical]);
@@ -84,6 +87,7 @@ export default function App() {
     postJson("/api/mode", { source: m === "live" ? "real" : "mock" }).then(({ ok, body }) => {
       const next = ok && body?.mode ? body.mode : m;
       setModeState(next);
+      if (ok) setModeKnown(true);
       try { window.localStorage.setItem(MODE_KEY, next); } catch { /* storage blocked */ }
       setResetSignal((n) => n + 1);
       getJson(`/api/story?vertical=${encodeURIComponent(vertical)}`).then((j) => { setStory(j); setPolicy((p) => p || structuredClone(j.policyDefaults)); setError(null); }, () => {});
@@ -167,7 +171,7 @@ export default function App() {
         </div>
       </main>
 
-      <ModeModal mode={mode === "live" ? "real" : "mock"} lines={MODE_LINES} storageKey="ipb-mode" />
+      <ModeModal mode={modeKnown && mode ? (mode === "live" ? "real" : "mock") : null} lines={MODE_LINES} storageKey="ipb-mode" />
       <TalkTrackDialog isOpen={talkOpen} onClose={() => setTalkOpen(false)} talk={story?.talkTrack ?? []} />
       <HelpDialog isOpen={helpOpen} onClose={() => setHelpOpen(false)} sections={HELP_SECTIONS} docsUrl="https://github.com/curtismu7/intent-purpose-behaviour-LAB#readme" />
     </div>

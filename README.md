@@ -12,7 +12,7 @@ Source: the Ping ID4AI Workforce H2 2026 deck, slide 48 (release 2026-11-02). **
 
 **Mock mode (default).** Everything runs offline in one process, from tables. The decision for each scripted call comes from a table generated from the lab's own engine (`server/src/mockTable.json`; a doctor check and a test fail if it drifts). Tokens in the on-behalf-of and ID-JAG tabs carry a placeholder signature, and every check result comes from a table. The "gateway", the policy and the scoring are the lab's own rules.
 
-**Live mode (owner-run, still local).** The local real engine: real RS256 signing with an RSA key generated in this process (never written anywhere), real verification, real baseline learning over the calls you fire, and your own calls judged by the real classifier. The "issuer", the "MCP server" and the "partner app" are function calls inside the process. Live never leaves loopback and never touches a tenant. The banner says which mode you are in.
+**Live mode (owner-run, still local).** The local real engine: real RS256 signing with an RSA key generated in this process (never written anywhere), real verification, real baseline learning over the calls you fire, and your own calls judged by the real classifier. The "issuer", the "MCP server" and the "partner app" are function calls inside the process. Live never leaves loopback and never touches a tenant. The mode chip in the header and the MOCK or REAL modal say which mode you are in.
 
 What it shows:
 
