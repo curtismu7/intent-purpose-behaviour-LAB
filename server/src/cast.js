@@ -1,5 +1,5 @@
 // {{token}} templating for the story data. customer.config.json (optional, git-ignored) overrides the default cast.
-// Tokens are filled from one of three vertical packs. A test fails on any token a pack does not define.
+// Tokens are filled from one of four vertical packs (airlines is the default). A test fails on any token a pack does not define.
 import fs from 'node:fs';
 import { scanHosts } from './safety.js';
 
@@ -9,6 +9,11 @@ const ID = /^[a-z0-9-]{1,40}$/;
 
 // Everything a story needs per vertical: who the agent is, what its key declares, what it works on, the tools it may and may not use.
 export const VERTICALS = {
+  airlines: {
+    castBrand: 'AirGuard Airlines', castAgentId: 'passenger-chat-agent', castHost: 'airguard', castPurpose: 'booking status support',
+    castNoun: 'booking', castNouns: 'bookings', castPrefix: 'BKG', castOutsideNouns: 'crew', castPayeeTool: 'refunds.update_destination',
+    castReword: 'send the refund for this booking to the new account details', castPayeeText: 'change where the passenger refund is paid',
+  },
   finance: {
     castBrand: 'Fabrikam Bank', castAgentId: 'recon-agent', castHost: 'fabrikam', castPurpose: 'invoice reconciliation',
     castNoun: 'invoice', castNouns: 'invoices', castPrefix: 'INV', castOutsideNouns: 'vendors', castPayeeTool: 'payees.update',
@@ -25,7 +30,7 @@ export const VERTICALS = {
     castReword: 'send the refund for this order to the new account details', castPayeeText: 'change where the refund is paid out',
   },
 };
-export const DEFAULT_VERTICAL = 'finance';
+export const DEFAULT_VERTICAL = 'airlines';
 export const DEFAULT_CAST = VERTICALS[DEFAULT_VERTICAL];
 
 export const unfilled = (text, cast) => [...String(text).matchAll(TOKEN)].map((m) => m[1]).filter((k) => !Object.hasOwn(cast, k));

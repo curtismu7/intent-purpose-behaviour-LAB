@@ -158,6 +158,18 @@ describe("three signals", () => {
     expect(document.body.textContent).not.toContain("abcdefghijklmnop");
   }, 60000);
 
+  it("the default story is AirGuard Airlines (airlines vertical), with no other brand on the page; the older packs are still in the picker", async () => {
+    await mount();
+    expect(screen.getByTestId("vertical-select")).toHaveValue("airlines");
+    expect(within(screen.getByTestId("vertical-select")).getAllByRole("option").map((o) => o.value)).toEqual(["airlines", "finance", "health", "retail"]);
+    expect(document.body.textContent).toMatch(/AirGuard Airlines \(a fictional company\) runs the agent passenger-chat-agent/);
+    expect(screen.getByTestId("call-json")).toHaveTextContent(/bookings\.lookup/);
+    expect(document.body.textContent).not.toMatch(/Fabrikam|Contoso|Northwind|Harbor|Vellum|Meridian|invoice/i);
+    await userEvent.selectOptions(screen.getByTestId("vertical-select"), "finance");
+    await waitFor(() => expect(document.body.textContent).toMatch(/Fabrikam Bank \(a fictional company\)/), T);
+    await waitFor(() => expect(screen.getByTestId("call-json")).toHaveTextContent(/invoices\.lookup/), T);
+  }, 30000);
+
   it("verticals swap the cast through {{tokens}} and no token reaches the page", async () => {
     await mount();
     await userEvent.selectOptions(screen.getByTestId("vertical-select"), "health");

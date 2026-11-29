@@ -16,7 +16,7 @@ Source: the Ping ID4AI Workforce H2 2026 deck, slide 48 (release 2026-11-02). **
 
 What it shows:
 
-1. **Three signals.** Intent (what is the call trying to do), purpose (was this agent key ever issued for it) and behaviour (does this agent normally do this) are asked of every call, deliberately not one score. Only the deterministic tier (pattern matches, purpose findings) can refuse; the scored signals (similarity, anomaly) alert or ask a person, and the editable policy rejects any attempt to make a score deny. Eight calls across three vertical packs (finance, health, retail).
+1. **Three signals.** Intent (what is the call trying to do), purpose (was this agent key ever issued for it) and behaviour (does this agent normally do this) are asked of every call, deliberately not one score. Only the deterministic tier (pattern matches, purpose findings) can refuse; the scored signals (similarity, anomaly) alert or ask a person, and the editable policy rejects any attempt to make a score deny. Eight calls across four vertical packs (airlines, finance, health, retail); the default story is AirGuard Airlines (a fictional airline), and a saved config that picks `finance`, `health` or `retail` keeps working.
 2. **Baseline.** An agent builds its normal. Enforcement is OFF until the baseline is established ("a new agent is never blocked for being new"), then an out-of-pattern call asks a person or raises an alert, never a silent block.
 3. **On-behalf-of.** A local RFC 8693 token exchange: the caller's token is swapped for one minted for the MCP server (`aud`, an `act` claim) and the backend validates it. The deck says the backend validates a token issued to it and that `act` preserves the original caller; the specific checks the lab's backend runs (signature, issuer, audience, expiry, `act`) and the 300 second lifetime are the lab's own rules. Failure cases included.
 4. **ID-JAG.** Two issuers: the user's IdP issues an identity assertion grant, the gateway redeems it at the partner app's own issuer. The deck claims no shared credential and no re-consent; the lab models neither a consent step nor client authentication on the redeem leg, so it cannot demonstrate that claim, and its panel says what the mock does rather than proving it. (The standalone walkthrough is the sibling `id-jag-standalone-LAB`; this lab does not import from it.)
@@ -125,7 +125,7 @@ On Node 26: 186 tests pass (140 server, 29 web, 17 script tests). The server tes
 - **The page says "Could not load the lab".** The server is not running, or it is on another port. Start it (`npm start`) and check `PORT`.
 - **Port is taken.** See "Ports, and what to do if the port is taken" above.
 - **`npm start` refuses to start.** Run `npm run doctor`; the first failing line says why (Node older than 26, a port outside 7100-7149).
-- **Your own call is refused (400).** The tool name or an argument name looks like a credential, or a value is over its limit (description 200, argument value 64, tool name 64 characters, 8 arguments). Use a plain name such as `invoices.lookup`.
+- **Your own call is refused (400).** The tool name or an argument name looks like a credential, or a value is over its limit (description 200, argument value 64, tool name 64 characters, 8 arguments). Use a plain name such as `bookings.lookup`.
 - **Your own call says it needs Live.** Switch the header toggle to Live: Mock only has tables for the scripted calls.
 - **The mock table is out of date after an engine change.** Run `npm run mock-table`; the doctor and a test tell you when it drifts.
 

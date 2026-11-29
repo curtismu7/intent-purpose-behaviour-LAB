@@ -14,7 +14,7 @@ const byId = (t) => Object.fromEntries(t.decisions.map((d) => [d.id, d]));
 
 test('every scripted call, in Mock and in Live, gets a simulated trace: mock source, all checked, a .invalid host, honesty contract met', async () => {
   await withServer(async (url) => {
-    for (const mode of ['mock', 'live']) for (const vertical of ['finance', 'health', 'retail']) for (const sc of SCENARIOS) {
+    for (const mode of ['mock', 'live']) for (const vertical of ['airlines', 'finance', 'health', 'retail']) for (const sc of SCENARIOS) {
       const body = await (await post(url, '/api/evaluate', { mode, vertical, scenario: sc.id }, W(`w-gt-${mode}`))).json();
       const t = body.trace;
       assert.deepEqual(assertTrace(t), [], `${mode}/${vertical}/${sc.id}`);

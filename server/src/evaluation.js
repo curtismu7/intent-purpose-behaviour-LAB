@@ -1,6 +1,6 @@
 // Scenario, baseline and custom-call evaluation, in both modes. MOCK reads stored signals from mockTable.json and runs only decide().
 // LIVE runs the real engine. The two must agree on the default policy: a test replays every table row through the live engine.
-import { fillDeep, VERTICALS } from './cast.js';
+import { DEFAULT_VERTICAL, fillDeep, VERTICALS } from './cast.js';
 import { BASELINE_SCRIPT, PURPOSE_PROFILE, SCENARIOS, baselineCall, seedCalls } from './data.js';
 import { decide } from './decide.js';
 import { evaluateLive, learnerFrom, liveSignals, shouldLearn } from './engine.js';
@@ -84,7 +84,7 @@ export function buildMockTable() {
       return row;
     });
   }
-  const cast = VERTICALS.finance;
+  const cast = VERTICALS[DEFAULT_VERTICAL];
   const flags = (res) => Object.fromEntries(res.checks.map((c) => [c.id, c.ok]));
   for (const s of OBO_SCENARIOS) { const r = runObo({ cast, scenario: s.id, mode: 'live' }); table.obo[s.id] = { gateway: flags(r.gatewayChecks), backend: flags(r.backend) }; }
   for (const s of IDJAG_SCENARIOS) {

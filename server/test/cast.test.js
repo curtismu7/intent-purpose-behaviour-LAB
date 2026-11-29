@@ -7,9 +7,9 @@ import { DEFAULT_CAST, VERTICALS, fill, fillDeep, loadCast, unfilled, verticalFr
 import { rawStory } from '../src/story.js';
 import { rawDiagram, DIAGRAM_NAMES } from '../src/diagramData.js';
 
-test('three vertical packs: finance, health, retail', () => {
-  assert.deepEqual(Object.keys(VERTICALS).sort(), ['finance', 'health', 'retail']);
-  assert.equal(verticalFrom('nope'), 'finance');
+test('four vertical packs: airlines (the default), finance, health, retail', () => {
+  assert.deepEqual(Object.keys(VERTICALS).sort(), ['airlines', 'finance', 'health', 'retail']);
+  assert.equal(verticalFrom('nope'), 'airlines');
 });
 
 test('every {{token}} in the story and diagram data is defined by every vertical pack', () => {
@@ -24,7 +24,7 @@ test('a test would catch an undefined token', () => {
 });
 
 test('fillDeep fills nested data and is not recursive (a very deep value does not overflow the stack)', () => {
-  assert.deepEqual(fillDeep({ a: ['{{castBrand}}', { b: '{{castHost}}' }], n: 1, z: null }, DEFAULT_CAST), { a: ['Fabrikam Bank', { b: 'fabrikam' }], n: 1, z: null });
+  assert.deepEqual(fillDeep({ a: ['{{castBrand}}', { b: '{{castHost}}' }], n: 1, z: null }, DEFAULT_CAST), { a: ['AirGuard Airlines', { b: 'airguard' }], n: 1, z: null });
   let deep = '{{castBrand}}'; for (let i = 0; i < 50_000; i++) deep = { x: deep };
   assert.ok(fillDeep(deep, DEFAULT_CAST));
 });

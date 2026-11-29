@@ -8,9 +8,9 @@ import { DEFAULT_POLICY, clonePolicy, validatePolicy } from '../src/policy.js';
 import { decide } from '../src/decide.js';
 import { evaluateLive, learnerFrom } from '../src/engine.js';
 import { PURPOSE_PROFILE, seedCalls } from '../src/data.js';
-import { DEFAULT_CAST, fillDeep } from '../src/cast.js';
+import { VERTICALS, fillDeep } from '../src/cast.js';
 
-const C = DEFAULT_CAST;
+const C = VERTICALS.finance; // these cases are written with the finance pack's tool names (invoices.*); airlines.test.js covers the default pack
 const decl = fillDeep(PURPOSE_PROFILE, C);
 const call = (tool, args = {}, description = '') => normalizeCall({ tool, description, args });
 const policy = clonePolicy();
@@ -58,7 +58,7 @@ test('intent: similarity sees a reworded payee change that no pattern matches', 
   assert.deepEqual(r.deterministic.matched, []);
   assert.equal(r.semantic.riskClass, 'change-payee');
   assert.equal(r.semantic.riskScore, 1);
-  assert.ok(r.semantic.hits.includes('remittance'));
+  assert.ok(r.semantic.hits.includes('account') && r.semantic.hits.includes('details'), 'the shared exemplar words it overlaps with are listed');
   assert.equal(similarity(call('invoices.lookup', { record: 'INV-1' }, 'look up the status of one invoice')).riskScore, 0);
 });
 
