@@ -79,7 +79,7 @@ function Tiers({ result }) {
   );
 }
 
-export default function ThreeSignals({ story, mode, policy, setPolicy, resetSignal, requestedId }) {
+export default function ThreeSignals({ story, mode, policy, setPolicy, resetSignal, requestedId, onRun = null }) {
   const [id, setId] = useState(requestedId || story.scenarios[0].id);
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
@@ -94,7 +94,7 @@ export default function ThreeSignals({ story, mode, policy, setPolicy, resetSign
     const mine = ++seq.current;
     postJson("/api/evaluate", { mode, scenario: id, vertical: story.vertical, policy }).then(({ ok, body }) => {
       if (mine !== seq.current) return;
-      if (ok) { setResult(body); setError(null); setPolicyError(null); } else if (["bad_policy", "scored_signal_cannot_deny"].includes(body.error)) setPolicyError(body.detail || body.error);
+      if (ok) { setResult(body); onRun?.(body); setError(null); setPolicyError(null); } else if (["bad_policy", "scored_signal_cannot_deny"].includes(body.error)) setPolicyError(body.detail || body.error);
       else setError(body.error || "request failed");
     }, () => { if (mine === seq.current) setError("request failed"); });
   }, [mode, id, story.vertical, policy, resetSignal]);
