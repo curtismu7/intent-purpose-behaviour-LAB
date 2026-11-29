@@ -54,6 +54,7 @@ export default function App() {
   const [error, setError] = useState(null);
   const [tab, setTab] = useState(hashParts().tab);
   const [requested, setRequested] = useState(hashParts().scenario);
+  const [lastRun, setLastRun] = useState(null); // the signals tab's last run; the diagram tab shows its hops in the expanded boxes
   const [presenter, setPresenter] = useState(false);
   const [talkOpen, setTalkOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -152,13 +153,13 @@ export default function App() {
                   {story.talkTrack.filter((t) => (PRESENTER_TALK[tab] || []).includes(t.id)).map((t) => <p key={t.id}><strong>{t.title}.</strong> {t.say}</p>)}
                 </aside>
               )}
-              {tab === "signals" && <ThreeSignals key={vertical} story={story} mode={mode} policy={policy} setPolicy={setPolicy} resetSignal={resetSignal} requestedId={requested} />}
+              {tab === "signals" && <ThreeSignals key={vertical} story={story} mode={mode} policy={policy} setPolicy={setPolicy} resetSignal={resetSignal} requestedId={requested} onRun={setLastRun} />}
               {tab === "intents" && <IntentCatalogue />}
               {tab === "customer-intent" && <CustomerIntent />}
               {tab === "baseline" && <Baseline key={vertical} story={story} mode={mode} policy={policy} resetSignal={resetSignal} />}
               {tab === "obo" && <FlowTab key={`obo-${vertical}`} kind="obo" story={story} mode={mode} resetSignal={resetSignal} />}
               {tab === "idjag" && <FlowTab key={`idjag-${vertical}`} kind="idjag" story={story} mode={mode} resetSignal={resetSignal} />}
-              {tab === "diagram" && <DiagramTab vertical={vertical} resetSignal={resetSignal} />}
+              {tab === "diagram" && <DiagramTab vertical={vertical} resetSignal={resetSignal} run={lastRun} />}
               {tab === "talk" && <TalkTrack talk={story.talkTrack} />}
             </>
           )}
