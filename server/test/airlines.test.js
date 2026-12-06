@@ -108,7 +108,7 @@ test('the older packs still work: each renders its own brand, and a saved config
     const s = buildStory(loadCast('/nonexistent/customer.config.json', v), v);
     assert.equal(s.vertical, v);
     assert.ok(s.intro.includes(brand), `${v} intro names ${brand}`);
-    assert.ok(!new RegExp(AIRLINE.host, 'i').test(JSON.stringify(s)), `${v} carries no airline wording`);
+    assert.ok(!new RegExp(esc(AIRLINE.host), 'i').test(JSON.stringify(s)), `${v} carries no airline wording`);
   }
   const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ipb-air-')), 'customer.config.json');
   fs.writeFileSync(f, JSON.stringify({ cast: { brand: 'Acme Corp', agentId: 'bot-1', host: 'acme' } }));
@@ -122,7 +122,7 @@ test('the older packs still work: each renders its own brand, and a saved config
 
 // Review fix: INTENTS and the OBO hosts are shared by every pack, so airline wording must come from the pack's tokens, never be hard-coded.
 test('the older packs carry no airline wording anywhere: story (intent exemplars and twins), OBO and ID-JAG output, and the bad-tool hint', () => {
-  const AIRLINE_WORDS = new RegExp(`passenger|${AIRLINE.host}|crew|booking|\\bbkg-|flight|airline`, 'i');
+  const AIRLINE_WORDS = new RegExp(`passenger|${esc(AIRLINE.host)}|crew|booking|\\bbkg-|flight|airline`, 'i');
   for (const v of ['finance', 'health', 'retail']) {
     const cast = VERTICALS[v];
     const story = buildStory(cast, v);
