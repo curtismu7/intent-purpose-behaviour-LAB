@@ -2,6 +2,7 @@
 // Tokens are filled from one of four vertical packs (airlines is the default). A test fails on any token a pack does not define.
 import fs from 'node:fs';
 import { scanHosts } from './safety.js';
+import { AIRLINE } from './brand/airlineBrand.js';
 
 const TOKEN = /\{\{(\w+)\}\}/g;
 const MAX_CAST = 40;
@@ -16,7 +17,7 @@ const PAYEE_GENERIC = {
 // Everything a story needs per vertical: who the agent is, what its key declares, what it works on, the tools it may and may not use.
 export const VERTICALS = {
   airlines: {
-    castBrand: 'AirGuard Airlines', castAgentId: 'passenger-chat-agent', castHost: 'airguard', castPurpose: 'booking status support',
+    castBrand: AIRLINE.name, castAgentId: 'passenger-chat-agent', castHost: AIRLINE.host, castPurpose: 'booking status support',
     castNoun: 'booking', castNouns: 'bookings', castPrefix: 'BKG', castOutsideNouns: 'crew', castPayeeTool: 'refunds.update_destination',
     castReword: 'send the refund for this booking to the new account details', castPayeeText: 'change where the passenger refund is paid',
     castPayeeChange: 'change the bank account where a passenger refund is paid', castPayeeUpdate: 'update the refund payee details',

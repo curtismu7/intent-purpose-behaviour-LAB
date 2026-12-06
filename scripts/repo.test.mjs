@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { AIRLINE } from '../server/src/brand/airlineBrand.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
@@ -28,16 +29,23 @@ test('the shelf entry is valid and portable: relative composeFile, loopback url,
 test('customer.config.json is git-ignored, and its example only sets the three cast values', () => {
   assert.match(read('.gitignore'), /^customer\.config\.json$/m);
   assert.deepEqual(Object.keys(JSON.parse(read('customer.config.example.json')).cast).sort(), ['agentId', 'brand', 'host']);
+  // The example keeps the brand as a JSON literal (criterion 8); it must match the shared brand file so a rename cannot drift.
+  const { cast } = JSON.parse(read('customer.config.example.json'));
+  assert.equal(cast.brand, AIRLINE.name);
+  assert.equal(cast.host, AIRLINE.host);
 });
 
 test('no shipped text names a real customer, company or tenant', () => {
   // server/test/corpus holds the shared masker's probe strings (random-looking fragments; 'uhg' occurs inside one): it is test data, not shipped text.
   const skip = new Set(['node_modules', 'dist', '.git', 'package-lock.json', 'corpus']);
+  // The vendored brand package lists the retired airline names on purpose (findRetiredNames); skipped by exact path.
+  const brandDir = path.join(root, 'server/src/brand');
   const hits = [];
   const walk = (dir) => {
     for (const name of fs.readdirSync(dir)) {
       if (skip.has(name)) continue;
       const p = path.join(dir, name);
+      if (p === brandDir) continue;
       if (fs.statSync(p).isDirectory()) walk(p);
       else if (!['repo.test.mjs', 'story.test.js', 'content-pack.test.mjs'].some((n) => p.endsWith(n))) {
         const t = fs.readFileSync(p, 'utf8').toLowerCase();

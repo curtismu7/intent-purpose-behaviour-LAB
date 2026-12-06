@@ -5,6 +5,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { createApp, startHttpServer } from "../../server/src/app.js";
 import { createHealth } from "../../server/src/health.js";
+import { AIRLINE, findRetiredNames } from "../../server/src/brand/airlineBrand.js";
 import App, { TABS } from "./App";
 import { labelOffsets } from "./components/PatternDiagram";
 import { visible } from "./safeText";
@@ -199,11 +200,12 @@ describe("three signals", () => {
     expect(document.body.textContent).not.toContain("abcdefghijklmnop");
   }, 60000);
 
-  it("the default story is AirGuard Airlines (airlines vertical), with no other brand on the page; the older packs are still in the picker", async () => {
+  it("the default story is the shared brand's airline (airlines vertical), with no other brand on the page; the older packs are still in the picker", async () => {
     await mount();
     expect(screen.getByTestId("vertical-select")).toHaveValue("airlines");
     expect(within(screen.getByTestId("vertical-select")).getAllByRole("option").map((o) => o.value)).toEqual(["airlines", "finance", "health", "retail"]);
-    expect(document.body.textContent).toMatch(/AirGuard Airlines \(a fictional company\) runs the agent passenger-chat-agent/);
+    expect(document.body.textContent).toContain(`${AIRLINE.name} (a fictional company) runs the agent passenger-chat-agent`);
+    expect(findRetiredNames(document.body.textContent)).toEqual([]);
     expect(screen.getByTestId("call-json")).toHaveTextContent(/bookings\.lookup/);
     expect(document.body.textContent).not.toMatch(/Fabrikam|Contoso|Northwind|Harbor|Vellum|Meridian|invoice/i);
     await userEvent.selectOptions(screen.getByTestId("vertical-select"), "finance");

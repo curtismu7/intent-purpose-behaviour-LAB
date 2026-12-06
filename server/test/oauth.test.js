@@ -7,6 +7,7 @@ import { IDJAG_SCENARIOS, OBO_SCENARIOS, ID_JAG_TYPE, TOKEN_EXCHANGE, oboConfig,
 import { DEFAULT_CAST, VERTICALS } from '../src/cast.js';
 import { MOCK_TABLE } from '../src/mockTable.js';
 import { parseTraceparent } from '../src/trace.js';
+import { AIRLINE } from '../src/brand/airlineBrand.js';
 
 const K = getKeys();
 const NOW = 1_800_000_000;
@@ -60,7 +61,7 @@ test('LIVE on-behalf-of: every scenario ends as the story says, for the check th
 test('LIVE on-behalf-of: the exchanged token is for the MCP server, carries act, and the request is RFC 8693 with an RFC 8707 resource', () => {
   const r = runObo({ cast: DEFAULT_CAST, scenario: 'ok', mode: 'live', now: NOW });
   const cfg = oboConfig(DEFAULT_CAST, 'obo');
-  assert.equal(r.original.claims.aud, 'https://gateway.airguard.example');
+  assert.equal(r.original.claims.aud, `https://gateway.${AIRLINE.host}.example`);
   assert.equal(r.exchanged.claims.aud, cfg.Resource);
   assert.notEqual(r.exchanged.claims.aud, r.original.claims.aud);
   assert.deepEqual(r.exchanged.claims.act, { sub: DEFAULT_CAST.castAgentId });
@@ -91,7 +92,7 @@ test('LIVE ID-JAG: two issuers, the grant is for the partner issuer, the partner
   const r = runIdJag({ cast: DEFAULT_CAST, scenario: 'ok', mode: 'live', now: NOW });
   const cfg = oboConfig(DEFAULT_CAST, 'idjag');
   assert.equal(r.grant.header.typ, 'oauth-id-jag+jwt');
-  assert.equal(r.grant.claims.iss, 'https://idp.airguard.example');
+  assert.equal(r.grant.claims.iss, `https://idp.${AIRLINE.host}.example`);
   assert.equal(r.grant.claims.aud, cfg.Resource);
   assert.equal(r.access.claims.iss, cfg.Redeem.TokenURL.replace('/token', ''));
   assert.notEqual(r.access.claims.iss, r.grant.claims.iss);
