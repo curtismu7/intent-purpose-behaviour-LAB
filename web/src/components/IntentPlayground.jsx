@@ -109,6 +109,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
   // Returning clears it again and prevents new runs until reconciliation succeeds.
   const [reconciling, setReconciling] = useState(false);
   const reconciliationPending = useRef(false);
+  const restoreDefaultsPending = useRef(false);
   const seenReset = useRef(resetSignal);
   const activeRef = useRef(active);
   const clearEvidence = useCallback(() => {
@@ -120,6 +121,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
   }, []);
   const load = useCallback(async ({ restoreDefaults = false } = {}) => {
     const id = ++catalogueGeneration.current;
+    if (restoreDefaults) restoreDefaultsPending.current = true;
     try {
       const cfg = await getJson("/api/intents/playground");
       if (!mounted.current || catalogueGeneration.current !== id) return;
@@ -132,6 +134,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
       state.current = { ...state.current, config: cfg, ticked: selected, ownIds: ownSelected, ...(first ? { threshold: cfg.threshold } : {}) };
       if (!first) clearEvidence();
       reconciliationPending.current = false;
+      restoreDefaultsPending.current = false;
       setReconciling(false);
       setLoadError(null);
     } catch (e) { if (mounted.current && catalogueGeneration.current === id) setLoadError(e.message); }
@@ -292,7 +295,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
     <button type="button" className="chip" onClick={() => rescore({})} aria-disabled={!run || busy || reconciling || !active}>Score the last request</button>
     {notice && <div role="dialog" aria-label="bulk_cancellation added" className="intent-notice"><p>{notice}</p><button type="button" className="chip" onClick={() => { const preset = config.presets.find((p) => p.id === "bulk_cancel"); setDraft(preset.text); void submit(preset.text); }}>Score the cancellation</button><button type="button" className="chip" onClick={() => setNotice(null)}>Dismiss</button></div>}
   </div>;
-  if (loadError) return <p className="app-error" role="alert">Could not load the intent playground ({loadError}). <button type="button" onClick={load}>Try again</button></p>;
+  if (loadError) return <p className="app-error" role="alert">Could not load the intent playground ({loadError}). <button type="button" onClick={() => load({ restoreDefaults: restoreDefaultsPending.current })}>Try again</button></p>;
   if (!config) return <p className="muted">Loading the intent playground…</p>;
   const evidence = <><EvidenceColumn JsonView={Json} working={busy || live.playing} hops={run?.result?.hops || []} shown={live.shown} started={Boolean(run)} selected={null} onSelect={() => {}} onCloseDetail={() => {}} runKey={run?.key} onReplay={live.replay} saveTurns={[]} flowControls={live} onSkip={live.skip} decision={null} real={mode === "real"} starterCast={[{ id: "browser", label: "You" }, { id: "encoder", label: mode === "real" ? "Local encoder" : "Recorded scores" }]} /></>;
   return <div className="intent-playground" data-active={active}>
