@@ -90,6 +90,30 @@ test('embedding dimensions may not change between batches or between cached exem
   await assert.rejects(() => changedWarmup('request', [{ name: 'one', exemplars: ['replacement'] }]), (error) => error.code === 'encoder_malformed' && /dimension/.test(error.message));
 });
 
+test('concurrent warm-ups are deduplicated and score against one published snapshot', async () => {
+  const warmups = [];
+  const requests = [];
+  const intended = [
+    { name: 'one', exemplars: ['one-example'] },
+    { name: 'two', exemplars: ['two-example'] },
+  ];
+  const encoder = createEncoder({ env: { IPB_INTENT_ENCODER_URL: 'http://localhost:8771' }, fetchFn: async (_url, init) => {
+    const input = JSON.parse(init.body).input;
+    if (input.length !== 1) return new Promise((resolve) => {
+      warmups.push(() => resolve(response({ model: 'test-encoder', data: input.map(() => ({ embedding: [1, 0] })) })));
+    });
+    requests.push(input[0]);
+    return response({ model: 'test-encoder', data: [{ embedding: [0, 1] }] });
+  } });
+  const runs = [encoder('query', intended), encoder('query', intended)];
+  assert.equal(warmups.length, 1);
+  warmups.shift()();
+  for (const row of await Promise.all(runs)) assert.deepEqual(row.scores, { one: 0, two: 0 });
+  await Promise.all([encoder('query', intended), encoder('query', intended)]);
+  assert.equal(warmups.length, 0);
+  assert.deepEqual(requests, ['query', 'query', 'query', 'query']);
+});
+
 test('a stalled response body is covered by the same request deadline', async () => {
   const encoder = createEncoder({ env: { IPB_INTENT_ENCODER_URL: 'http://localhost:8771' }, fetchFn: async (_url, init) => ({
     ok: true,

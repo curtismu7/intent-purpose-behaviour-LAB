@@ -281,6 +281,38 @@ describe("PingAir intent playground", () => {
     expect(requests[0].intentIds).not.toContain("bulk_cancellation");
   });
 
+  it("discards a late stale catalogue response instead of restoring deleted intents", async () => {
+    const reloads = [];
+    globalThis.fetch = vi.fn(async (url, init = {}) => {
+      if (url === "/api/intents/playground" && init.method !== "POST") {
+        const body = reloads.length ? cfg : { ...cfg, catalogue: [...intents, bulk] };
+        return new Promise((resolve) => reloads.push(() => resolve(response(body))));
+      }
+      if (url === "/api/intents/playground" && init.method === "POST") {
+        const body = JSON.parse(init.body);
+        return response(result(body.text, body.intentIds));
+      }
+      return response({}, 404);
+    });
+    const user = userEvent.setup();
+    const page = renderPage();
+    await waitFor(() => expect(reloads).toHaveLength(1));
+    await act(async () => reloads[0]());
+    expect(await screen.findByLabelText("Tick bulk_cancellation")).toBeTruthy();
+    await user.click(screen.getByLabelText("Tick bulk_cancellation"));
+    page.rerender(<IntentPlayground onReset={() => {}} active={false} />);
+    page.rerender(<IntentPlayground onReset={() => {}} active />);
+    await waitFor(() => expect(reloads).toHaveLength(2));
+    await act(async () => reloads[1]());
+    await waitFor(() => expect(screen.queryByLabelText("Tick bulk_cancellation")).toBeNull());
+    await user.click(screen.getByTestId("console-prompt-own_booking"));
+    expect(await screen.findByText(/Show my own booking: lab comparison only/)).toBeTruthy();
+    await act(async () => reloads[0]());
+    expect(screen.queryByLabelText("Tick bulk_cancellation")).toBeNull();
+    expect(screen.getByLabelText("Tick account_takeover")).toBeChecked();
+    expect(screen.getByText(/Show my own booking: lab comparison only/)).toBeTruthy();
+  });
+
   it("clears Compare after a catalogue refresh even when intent ids and other inputs are unchanged", async () => {
     let resolveCompare;
     globalThis.fetch = vi.fn(async (url, init = {}) => {

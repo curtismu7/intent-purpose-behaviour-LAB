@@ -73,8 +73,11 @@ export function projectPlayground(input, customIntents, scoring, allCatalogue = 
   // A scoped Real run has no scores for intents outside its effective selection; zero is absence, not evidence.
   const rankedAll = [...available.values()].filter((intent) => Object.hasOwn(scores, intent.name)).map((intent) => ({ id: intent.name, score: round(scores[intent.name] || 0) })).sort((a, b) => b.score - a.score);
   const excluded = rankedAll.filter((row) => !ids.includes(row.id));
-  const selectedWinner = ranked[0] || null;
+  const selectedScoreWinner = ranked[0] || null;
   const selectedRunner = ranked[1] || null;
+  // effectiveWinner names the intent that supplies the decision, not an
+  // unrelated similarity winner when a lower-scoring pattern controls it.
+  const selectedWinner = ranked.find((row) => row.id === matchedId) || selectedScoreWinner;
   const top = rankedAll[0] || null;
   const runner = rankedAll[1] || null;
   let verdict = 'no intent resolved';

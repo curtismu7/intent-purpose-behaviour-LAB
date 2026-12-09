@@ -93,7 +93,9 @@ export default function IntentPlayground({ active = true, onBack, onReset, modeN
   const [catalogueRevision, setCatalogueRevision] = useState(0);
   const [loadError, setLoadError] = useState(null);
   const generation = useRef(0);
+  const catalogueGeneration = useRef(0);
   const busyRef = useRef(false);
+  const mounted = useRef(true);
   const state = useRef(null);
   const runRef = useRef(null);
   const preservedDraft = useRef(null);
@@ -103,8 +105,10 @@ export default function IntentPlayground({ active = true, onBack, onReset, modeN
   runRef.current = run;
 
   const load = useCallback(async ({ restoreDefaults = false } = {}) => {
+    const id = ++catalogueGeneration.current;
     try {
       const cfg = await getJson("/api/intents/playground");
+      if (!mounted.current || catalogueGeneration.current !== id) return;
       const first = restoreDefaults || !state.current.config;
       const available = new Set(cfg.catalogue.map((intent) => intent.name));
       const selected = first ? cfg.startingSelection : state.current.ticked.filter((id) => available.has(id));
@@ -118,7 +122,11 @@ export default function IntentPlayground({ active = true, onBack, onReset, modeN
         setRun(null); setError(null); setNotice(null);
       }
       setLoadError(null);
-    } catch (e) { setLoadError(e.message); }
+    } catch (e) { if (mounted.current && catalogueGeneration.current === id) setLoadError(e.message); }
+  }, []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; catalogueGeneration.current += 1; };
   }, []);
   // Keep the first mount's eager load for Reset, and reconcile the catalogue
   // again after a hidden playground becomes the active secondary-page tab.

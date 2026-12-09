@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
 import { createApp, startHttpServer } from '../src/app.js';
-import { PRESETS, STARTING_SELECTION, scorePlayground } from '../src/intentPlayground.js';
+import { PRESETS, STARTING_SELECTION, scorePlayground, comparePlayground } from '../src/intentPlayground.js';
 
 const H = { 'content-type': 'application/json', 'x-workspace': 'w-playground' };
 const slash = (url) => url.endsWith('/') ? url : `${url}/`;
@@ -88,12 +88,27 @@ test('a ticked Acting pattern controls the verdict even below a higher-scoring n
   ];
   for (const text of ['alpha dangerous', 'danger']) {
     const result = scorePlayground({ text, intentIds: ['ordinary', 'classifier'], customIntents: customs, mode: 'mock' });
-    assert.equal(result.effectiveWinner, 'ordinary');
-    assert.ok(result.effectiveScore < 0.6);
+    assert.equal(result.effectiveWinner, 'classifier');
+    assert.equal(result.effectiveScore, 0);
+    assert.match(result.summary, /would act \(pattern\): classifier 0\.0000/);
+    assert.equal(result.evidence.find((row) => row.id === 'ordinary').score, 0);
     assert.equal(result.evidence.find((row) => row.id === 'classifier').score, 0);
     assert.deepEqual(result.evidence.find((row) => row.id === 'classifier').patterns, ['danger']);
     assert.equal(result.verdict, 'would act (pattern)');
   }
+});
+
+test('Compare reports an Acting pattern winner even when the similarity winner is unchanged', async () => {
+  const customs = [
+    { name: 'ordinary', acts: false, exemplars: ['alpha'], twins: [], patterns: [] },
+    { name: 'classifier', acts: true, exemplars: ['beta'], twins: [], patterns: ['Reset the password'] },
+  ];
+  const answer = await comparePlayground({ body: { intentIds: ['ordinary', 'classifier'], customIntents: customs, mode: 'mock' }, customIntents: customs });
+  const row = answer.rows.find((entry) => entry.id === 'password_reset');
+  assert.equal(row.selected.verdict, 'would act (pattern)');
+  assert.equal(row.selected.effectiveWinner, 'classifier');
+  assert.notEqual(row.catalogue.effectiveWinner, 'classifier');
+  assert.equal(row.differs, true);
 });
 
 test('nothing ticked resolves no intent, including an empty override', () => {

@@ -28,7 +28,8 @@ export function cosine(a, b) {
 }
 export function createEncoder({ env = process.env, fetchFn = fetch } = {}) {
   const cfg = encoderConfig(env);
-  const cache = new Map(); // returned model -> digest of intent name and exemplars
+  let cached = { model: null, vectors: new Map() };
+  let updateInFlight = null;
   const definitionKey = (intent) => createHash('sha256').update(JSON.stringify([intent.name, intent.exemplars])).digest('hex');
   vectorScores.embed = embed;
   return vectorScores;
@@ -80,35 +81,38 @@ export function createEncoder({ env = process.env, fetchFn = fetch } = {}) {
     return { model, vectors };
   }
   async function vectorScores(text, intents) {
-    const cachedModel = cache.get('__model');
-    const active = cache.get(cachedModel) || new Map();
+    // A warm-up publishes an entirely new snapshot. Concurrent runs read either
+    // the previous complete snapshot or the next, never another run's mutations.
+    if (updateInFlight) {
+      try { await updateInFlight; } catch { /* the new run can retry its own missing vectors */ }
+    }
+    const active = cached;
     const keys = intents.map(definitionKey);
-    const missing = cachedModel ? intents.filter((intent, index) => !active.has(keys[index])) : intents;
-    const additions = [];
-    let runModel = cache.get('__model');
+    const missing = intents.filter((_intent, index) => !active.vectors.has(keys[index]));
+    let prepared = active;
     if (missing.length) {
       const inputs = missing.flatMap((intent) => intent.exemplars);
       if (!inputs.length) throw new EncoderError('encoder_malformed', 'An intent has no exemplars to embed. No Mock scores were substituted.');
-      const out = await embed(inputs);
-      let at = 0;
-      for (const intent of missing) {
-        if (runModel && out.model !== runModel) throw new EncoderError('encoder_malformed', 'The encoder changed its model between requests. No Mock scores were substituted.');
-        additions.push([definitionKey(intent), out.vectors.slice(at, at + intent.exemplars.length)]);
-        at += intent.exemplars.length;
-      }
-      runModel = out.model;
-    }
-    // Commit only after the complete response was validated. The definition
-    // digest separates changed exemplars and same-named workspace intents.
-    for (const [key, vectors] of additions) {
-      if (active.size >= 1000) active.delete([...active.keys()].find((key) => typeof key === 'string'));
-      active.set(key, vectors);
+      const update = embed(inputs).then((out) => {
+        if (active.model && out.model !== active.model) throw new EncoderError('encoder_malformed', 'The encoder changed its model between requests. No Mock scores were substituted.');
+        const vectors = new Map(active.vectors);
+        let at = 0;
+        for (const intent of missing) {
+          while (vectors.size >= 1000) vectors.delete(vectors.keys().next().value);
+          vectors.set(definitionKey(intent), out.vectors.slice(at, at + intent.exemplars.length));
+          at += intent.exemplars.length;
+        }
+        // Commit only one complete, subsequently immutable snapshot.
+        cached = { model: out.model, vectors };
+        return cached;
+      }).finally(() => { updateInFlight = null; });
+      updateInFlight = update;
+      prepared = await update;
     }
     const current = await embed([text]);
-    if (current.model !== runModel) throw new EncoderError('encoder_malformed', 'The encoder changed its model between requests. No Mock scores were substituted.');
-    const cachedVectors = intents.flatMap((_intent, index) => active.get(keys[index]) || []);
+    if (current.model !== prepared.model) throw new EncoderError('encoder_malformed', 'The encoder changed its model between requests. No Mock scores were substituted.');
+    const cachedVectors = keys.flatMap((key) => prepared.vectors.get(key) || []);
     if (cachedVectors.some((vector) => vector.length !== current.vectors[0].length)) throw new EncoderError('encoder_malformed', 'The encoder changed its embedding dimension between cached exemplars and the request. No Mock scores were substituted.');
-    if (missing.length) { cache.set(runModel, active); cache.set('__model', runModel); }
-    return { model: current.model, scores: Object.fromEntries(intents.map((intent, index) => [intent.name, Math.max(0, ...(active.get(keys[index]) || []).map((v) => cosine(current.vectors[0], v)))])) };
+    return { model: current.model, scores: Object.fromEntries(intents.map((intent, index) => [intent.name, Math.max(0, ...(prepared.vectors.get(keys[index]) || []).map((v) => cosine(current.vectors[0], v)))])) };
   }
 }
