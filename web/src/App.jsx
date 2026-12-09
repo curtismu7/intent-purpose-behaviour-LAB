@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import fs from "node:fs";
 import ThreeSignals from "./components/ThreeSignals";
 import Baseline from "./components/Baseline";
@@ -72,6 +72,12 @@ export default function App() {
   const [talkOpen, setTalkOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [resetSignal, setResetSignal] = useState(0);
+  const resetCounter = useRef(0);
+  const advanceReset = useCallback(() => {
+    resetCounter.current += 1;
+    setResetSignal(resetCounter.current);
+    return resetCounter.current;
+  }, []);
   const [resetMsg, setResetMsg] = useState("");
   const [theme, setTheme] = useState(initialTheme);
   const [fontStep, setFontStep] = useState(() => { try { const f = localStorage.getItem("ipb.font"); return ["S", "M", "L"].includes(f) ? f : "M"; } catch { return "M"; } });
@@ -96,7 +102,7 @@ export default function App() {
       setModeState(next);
       if (ok) setModeKnown(true);
       try { window.localStorage.setItem(MODE_KEY, next); } catch { /* storage blocked */ }
-      setResetSignal((n) => n + 1);
+      advanceReset();
       getJson(`/api/story?vertical=${encodeURIComponent(vertical)}`).then((j) => { setStory(j); setPolicy((p) => p || structuredClone(j.policyDefaults)); setError(null); }, () => {});
     }, () => { setError("the mode switch did not reach the server"); });
   };
@@ -120,11 +126,10 @@ export default function App() {
     const ok = await resetWorkspace().catch(() => false);
     setTab("playground"); try { window.history.replaceState(null, "", "#playground"); } catch { /* storage unavailable */ }
     setPolicy(story ? structuredClone(story.policyDefaults) : null);
-    const signal = resetSignal + 1;
-    setResetSignal(signal);
+    const signal = advanceReset();
     setResetMsg(ok ? "Reset: your workspace's runs and live baseline are cleared, the policy is back to default and the diagram is back in place." : "Reset failed on the server; the view was reset.");
     return signal;
-  }, [story, resetSignal]);
+  }, [story, advanceReset]);
 
   const ready = story && mode && policy;
   return (

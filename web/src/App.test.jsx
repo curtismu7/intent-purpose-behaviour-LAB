@@ -1,11 +1,12 @@
 // These tests drive the real UI against the real Express app (started on a loopback port inside the test), so a green run means the
 // pieces actually work together: real story data, real engine, real RS256 signing in Live mode.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createApp, startHttpServer } from "../../server/src/app.js";
 import { createHealth } from "../../server/src/health.js";
 import { AIRLINE, findRetiredNames } from "../../server/src/brand/airlineBrand.js";
+import { STARTING_SELECTION } from "../../server/src/intentPlayground.js";
 import App, { TABS } from "./App";
 import { labelOffsets } from "./components/PatternDiagram";
 import { visible } from "./safeText";
@@ -437,6 +438,43 @@ describe("reset and talk track", () => {
       expect(screen.getByTestId("console-prompt-own_booking")).toHaveAttribute("aria-pressed", "false");
       expect(screen.queryByText(/obsolete hidden result/)).toBeNull();
       await waitFor(() => expect(screen.getByLabelText("Tick payment_initiation")).toBeChecked());
+    } finally { globalThis.fetch = passthrough; }
+  });
+
+  it("overlapping Reset POSTs each publish a distinct playground reconciliation", { timeout: 60000 }, async () => {
+    const resetReplies = [];
+    const catalogueGets = [];
+    const passthrough = globalThis.fetch;
+    globalThis.fetch = (u, init = {}) => {
+      if (String(u).endsWith("/api/reset")) return new Promise((resolve, reject) => resetReplies.push({ resolve: () => resolve(passthrough(u, init)), reject }));
+      if (String(u).endsWith("/api/intents/playground") && init.method?.toUpperCase() !== "POST") {
+        const request = Promise.resolve().then(() => passthrough(u, init));
+        catalogueGets.push(request);
+        return request;
+      }
+      return passthrough(u, init);
+    };
+    try {
+      await mount();
+      await userEvent.click(screen.getByRole("link", { name: "Intent playground" }));
+      await screen.findByLabelText("Tick payment_initiation", {}, T);
+      fireEvent.change(screen.getByLabelText("Lab threshold"), { target: { value: "0.83" } });
+      await tab("Three signals");
+      const initialGets = catalogueGets.length;
+      const resetButton = screen.getByTestId("reset");
+      fireEvent.click(resetButton);
+      fireEvent.click(resetButton);
+      await waitFor(() => expect(resetReplies).toHaveLength(2), T);
+      await act(async () => resetReplies[1].resolve());
+      await waitFor(() => expect(catalogueGets).toHaveLength(initialGets + 1), T);
+      await act(async () => catalogueGets.at(-1));
+      await act(async () => resetReplies[0].resolve());
+      await waitFor(() => expect(catalogueGets).toHaveLength(initialGets + 2), T);
+      await act(async () => catalogueGets.at(-1));
+      await waitFor(() => expect(screen.getByLabelText("use its own intent selection")).toBeEnabled(), T);
+      expect(screen.queryByRole("alert")).toBeNull();
+      for (const id of STARTING_SELECTION) expect(screen.getByLabelText(`Tick ${id}`)).toBeChecked();
+      expect(screen.getByLabelText("Lab threshold")).toHaveValue("0.6");
     } finally { globalThis.fetch = passthrough; }
   });
 
