@@ -188,6 +188,80 @@ describe("PingAir intent playground", () => {
     expect(await screen.findByTestId("compare-results")).toBeTruthy();
   });
 
+  it("refreshes on return and removes deleted selected intents without resetting valid choices", async () => {
+    const withBulk = { ...cfg, catalogue: [...intents, bulk] };
+    let current = withBulk;
+    globalThis.fetch = vi.fn(async (url, init = {}) => {
+      if (url === "/api/intents/playground" && init.method !== "POST") return response(current);
+      if (url === "/api/intents/playground" && init.method === "POST") {
+        const body = JSON.parse(init.body); requests.push(body);
+        return response(result(body.text, body.intentIds, body.threshold));
+      }
+      return response({}, 404);
+    });
+    const user = userEvent.setup();
+    const page = renderPage();
+    await user.click(await screen.findByLabelText("Tick bulk_cancellation"));
+    await user.click(screen.getByLabelText("Tick self_service"));
+    expect(screen.getByLabelText("Tick bulk_cancellation")).toBeChecked();
+    expect(screen.getByLabelText("Tick self_service")).not.toBeChecked();
+    current = cfg;
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledTimes(1)); // initial eager load
+    globalThis.fetch.mockClear();
+    page.rerender(<IntentPlayground onReset={() => {}} active={false} />);
+    page.rerender(<IntentPlayground onReset={() => {}} active />);
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledTimes(1)); // reconciliation on return
+    await waitFor(() => expect(screen.queryByLabelText("Tick bulk_cancellation")).toBeNull());
+    expect(screen.getByLabelText("Tick self_service")).not.toBeChecked();
+    await user.click(screen.getByTestId("console-prompt-own_booking"));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0].intentIds).toEqual(["account_takeover"]);
+    expect(requests[0].intentIds).not.toContain("bulk_cancellation");
+  });
+
+  it("clears Compare after a catalogue refresh even when intent ids and other inputs are unchanged", async () => {
+    let resolveCompare;
+    globalThis.fetch = vi.fn(async (url, init = {}) => {
+      if (url === "/api/intents/playground" && init.method !== "POST") return response(cfg);
+      if (url === "/api/intents/playground/compare") return new Promise((resolve) => { resolveCompare = () => resolve(response({ mode: "mock", rows: [], differences: [], wholeCatalogueExample: null })); });
+      return response({}, 404);
+    });
+    const user = userEvent.setup(); const page = renderPage();
+    await user.click(await screen.findByRole("button", { name: "Show details" }));
+    await user.click(screen.getByRole("button", { name: "Compare" }));
+    await waitFor(() => expect(resolveCompare).toBeTypeOf("function"));
+    await act(async () => resolveCompare());
+    expect(await screen.findByTestId("compare-results")).toBeTruthy();
+    page.rerender(<IntentPlayground onReset={() => {}} active={false} />);
+    page.rerender(<IntentPlayground onReset={() => {}} active />);
+    await waitFor(() => expect(screen.queryByTestId("compare-results")).toBeNull());
+  });
+
+  it("invalidates Compare on input changes, ignores a superseded response and clears it on Reset", async () => {
+    const comparisons = [];
+    globalThis.fetch = vi.fn(async (url, init = {}) => {
+      if (url === "/api/intents/playground" && init.method !== "POST") return response(cfg);
+      if (url === "/api/intents/playground/compare") {
+        const body = JSON.parse(init.body);
+        return new Promise((resolve) => comparisons.push({ body, resolve: () => resolve(response({ mode: "mock", rows: [], differences: [], wholeCatalogueExample: null })) }));
+      }
+      if (url === "/api/intents/playground" && init.method === "POST") {
+        const body = JSON.parse(init.body); requests.push(body);
+        return response(result(body.text, body.intentIds, body.threshold));
+      }
+      return response({}, 404);
+    });
+    const user = userEvent.setup(); renderPage();
+    await user.click(await screen.findByRole("button", { name: "Show details" }));
+    await user.click(screen.getByRole("button", { name: "Compare" }));
+    await waitFor(() => expect(comparisons).toHaveLength(1));
+    fireEvent.change(screen.getByLabelText("Lab threshold"), { target: { value: "0.5" } });
+    await act(async () => comparisons[0].resolve());
+    expect(screen.queryByTestId("compare-results")).toBeNull();
+    await user.click(screen.getByTestId("reset"));
+    expect(screen.queryByTestId("compare-results")).toBeNull();
+  });
+
   it("renders all presets, four steps and API guide without token or network inventions", async () => {
     renderPage();
     expect(await screen.findByRole("heading", { name: "Which intents should this agent have?" })).toBeTruthy();

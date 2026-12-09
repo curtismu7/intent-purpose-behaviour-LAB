@@ -48,7 +48,7 @@ Optional local settings live in `.env` beside `docker-compose.yml` (mode 600; ne
 
 - `IPB_LAB_MODE` (optional): `mock` (default) or `live`, the mode the existing pages open in. The header toggle switches per visit. A bare `MODE` is not used.
 - `IPB_INTENT_ENCODER_URL` (optional): the playground Real encoder base. Docker defaults to `http://encoder:8080`; outside Docker use a loopback or `host.docker.internal` base. No path, credentials or visitor-supplied endpoint is accepted.
-- `INTENT_MODEL_DIR` (optional): a directory containing a previously verified model, or the destination for the one-time fetch. The default is `./encoder-models`; the encoder mounts it read-only.
+- `INTENT_MODEL_DIR` (optional): bind-mount a directory containing a previously verified model. By default, the one-time fetch uses the Compose-managed `encoder-models` volume; a one-shot ownership initializer fixes `/models` then drops UID/GID 1000 and every capability before the non-root fetch; no manual host-directory permission fix is needed. The encoder mounts the model read-only.
 
 ## Ports, and what to do if the port is taken
 

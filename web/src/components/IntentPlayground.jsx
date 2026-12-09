@@ -40,20 +40,28 @@ function ScoreEvidence({ result }) {
   </section>;
 }
 
-function Compare({ body, disabled }) {
+function Compare({ body, disabled, resetKey }) {
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
+  const generation = useRef(0);
+  const fingerprint = JSON.stringify({ body, resetKey });
   const compare = async () => {
     if (busy || disabled) return;
+    const id = ++generation.current;
     setBusy(true); setError(null);
     try {
       const answer = await postJson("/api/intents/playground/compare", body);
+      if (generation.current !== id) return;
       if (answer.ok) setResult(answer.body);
       else setError(answer.body.message || answer.body.detail || answer.body.error || "Compare failed.");
-    } catch { setError("Compare could not reach this lab. Your draft and run are unchanged."); }
-    finally { setBusy(false); }
+    } catch { if (generation.current === id) setError("Compare could not reach this lab. Your draft and run are unchanged."); }
+    finally { if (generation.current === id) setBusy(false); }
   };
+  useEffect(() => {
+    generation.current += 1;
+    setResult(null); setError(null); setBusy(false);
+  }, [fingerprint]);
   return <section className="intent-compare panel" aria-label="Compare the current selection with all 25 intents">
     <h2>Compare selections</h2>
     <button type="button" className="btn btn--primary" onClick={compare} aria-disabled={disabled || busy}>{busy ? "Comparing…" : "Compare"}</button>
@@ -82,6 +90,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, modeN
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
   const [resetN, setResetN] = useState(0);
+  const [catalogueRevision, setCatalogueRevision] = useState(0);
   const [loadError, setLoadError] = useState(null);
   const generation = useRef(0);
   const busyRef = useRef(false);
@@ -91,13 +100,27 @@ export default function IntentPlayground({ active = true, onBack, onReset, modeN
   state.current = current;
   runRef.current = run;
 
-  const load = useCallback(async () => {
+  const load = useCallback(async ({ restoreDefaults = false } = {}) => {
     try {
       const cfg = await getJson("/api/intents/playground");
-      setConfig(cfg); setTicked(cfg.startingSelection); setThreshold(cfg.threshold); setLoadError(null);
+      const first = restoreDefaults || !state.current.config;
+      const available = new Set(cfg.catalogue.map((intent) => intent.name));
+      const selected = first ? cfg.startingSelection : state.current.ticked.filter((id) => available.has(id));
+      const ownSelected = first ? null : state.current.ownIds?.filter((id) => available.has(id)) ?? null;
+      setConfig(cfg); setTicked(selected); setOwnIds(ownSelected);
+      if (first) setThreshold(cfg.threshold);
+      state.current = { ...state.current, config: cfg, ticked: selected, ownIds: ownSelected };
+      if (!first) {
+        generation.current += 1; busyRef.current = false; setBusy(false);
+        setCatalogueRevision((revision) => revision + 1);
+        setRun(null); setError(null); setNotice(null);
+      }
+      setLoadError(null);
     } catch (e) { setLoadError(e.message); }
   }, []);
-  useEffect(() => { void load(); }, [load]);
+  // Keep the first mount's eager load for Reset, and reconcile the catalogue
+  // again after a hidden playground becomes the active secondary-page tab.
+  useEffect(() => { if (active || !state.current.config) void load(); }, [active, load]);
 
   const live = useRevealedHops({ hops: run?.result?.hops || [], runKey: run?.key || "" });
   const submit = useCallback(async (text, override = null) => {
@@ -170,7 +193,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, modeN
     setBusy(false); setRun(null); setDraft(""); setHistory([]); setError(null); setNotice(null); setInherit(false); setOwn(false); setOwnIds(null); setResetN((n) => n + 1);
     state.current = { ...state.current, inherit: false, own: false, ownIds: null };
     if (onReset) await onReset();
-    await load();
+    await load({ restoreDefaults: true });
   }, [onReset, load]);
   const step = nextConsoleStep({ hops: run?.result?.hops || [], live });
   const result = run?.result;
@@ -203,7 +226,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, modeN
         starter={{ title: "Which intents does this agent need?", blurb: "Pick a PingAir request, tick intents and see the evidence. A score is not a gateway decision." }}
         turns={run ? [{ id: run.key, you: run.text, working: busy || !result, text: result?.summary, steps: live.shown }] : []}
         composer={{ kind: "chat", multiLine: true, value: draft, onChange: setDraft, onSubmit: () => submit(draft), running: busy, maxLength: 2000, placeholder: "Ask a PingAir passenger-service request", history, step: { disabled: !step, onStep: () => { if (step) live.stepForward(); }, title: "Reveal one recorded evidence entry; sends nothing" }, suggestions: { items: config.presets } }} panel={panels} />}
-      layoutProps={{ evidence }} details={(slot) => <main id="main" className="intent-details">{slot}<div className="intent-details__content"><ScoreEvidence result={result} /><Compare body={compareBody} disabled={busy} /></div></main>}
+      layoutProps={{ evidence }} details={(slot) => <main id="main" className="intent-details">{slot}<div className="intent-details__content"><ScoreEvidence result={result} /><Compare body={compareBody} disabled={busy} resetKey={`${resetN}:${catalogueRevision}`} /></div></main>}
       overlays={<>{error && <div className="intent-error" role="alert">{error}<button type="button" onClick={() => { setError(null); if (draft) void submit(draft); }}>Retry</button></div>}<ModeModal mode={mode} suppress={!active || modeNoticeSeen} storageKey="ipb-playground-mode" lines={{ mock: "MOCK: offline recorded scores; free text uses the labelled word-overlap stand-in. This is a lab comparison, never a gateway decision.", real: "REAL: scores come from your owner-configured local encoder with a five-second timeout. No tenant or gateway is called; failures never fall back to Mock." }} /></>}
     />
   </div>;

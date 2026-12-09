@@ -59,7 +59,7 @@ test('the container is locked down: read-only fs, no capabilities, no new privil
   assert.match(compose, /no-new-privileges:true/);
 });
 
-test('bundled Real encoder is pinned, unpublished, non-root and does not hold up Mock', () => {
+test('bundled Real encoder is pinned, unpublished, never holds up Mock, and downloads without root', () => {
   const compose = here('docker-compose.yml');
   const lab = compose.split(/\n  encoder-model:/)[0];
   assert.match(lab, /IPB_INTENT_ENCODER_URL: \$\{IPB_INTENT_ENCODER_URL:-http:\/\/encoder:8080\}/);
@@ -68,10 +68,9 @@ test('bundled Real encoder is pinned, unpublished, non-root and does not hold up
   assert.equal(jobs.length, 2);
   for (const job of jobs) {
     assert.match(job, /llama\.cpp.*@sha256:fd349ea1bebb5b2eb1e31987260d955261d6c9f2d72bf7768d7922e76f0dcb1a/);
-    assert.match(job, /user: "1000:1000"/);
     assert.match(job, /read_only: true/);
     assert.doesNotMatch(job, /^    ports:/m);
-    assert.match(job, /- \$\{INTENT_MODEL_DIR:-\.\/encoder-models\}:\/models/);
+    assert.match(job, /- \$\{INTENT_MODEL_DIR:-encoder-models\}:\/models/);
   }
   assert.match(jobs[1], /read_only: true/);
   assert.match(jobs[1], /restart: unless-stopped/);
@@ -79,6 +78,17 @@ test('bundled Real encoder is pinned, unpublished, non-root and does not hold up
   assert.match(jobs[1], /curl", "--fail", "--silent", "http:\/\/localhost:8080\/health/);
   assert.match(jobs[1], /--pooling\n      - mean/);
   assert.doesNotMatch(jobs[0], /^    restart:/m);
+  // Chown is scoped to the one-shot root ownership step. The network fetch has
+  // UID/GID 1000, all capabilities dropped and cannot regain root.
+  assert.match(jobs[0], /cap_add: \[CHOWN, SETUID, SETGID, SETPCAP\]/);
+  assert.match(jobs[0], /entrypoint: \["\/bin\/sh", "\/scripts\/encoder-model-entrypoint\.sh"\]/);
+  const entrypoint = here('scripts/encoder-model-entrypoint.sh');
+  assert.match(entrypoint, /^chown 1000:1000 \/models$/m);
+  assert.match(entrypoint, /\[ ! -w \/models \] \|\| exit 0/);
+  assert.match(entrypoint, /^exec setpriv --reuid 1000 --regid 1000 --clear-groups --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs \/bin\/sh \/scripts\/encoder-model\.sh$/m);
+  assert.match(jobs[1], /user: "1000:1000"/);
+  assert.match(compose, /^volumes:\n  encoder-models:\n/m);
+  assert.doesNotMatch(compose, /\$\{INTENT_MODEL_DIR:-\.\/encoder-models\}/);
 });
 
 test('the one-shot model fetch checks a pinned URL, byte size, digest and atomic rename', () => {
