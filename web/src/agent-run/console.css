@@ -179,7 +179,7 @@
 .console-trace__list > li:has(details[open]), .console-token:has(details[open]) { border-left-color: var(--console-success); }
 .console-trace summary, .console-token summary { cursor: pointer; padding: 0 22px 8px 0; line-height: 1.4; overflow-wrap: anywhere; }
 .console-trace__why { display: block; margin-top: 3px; color: var(--console-muted); font-size: 12px; font-weight: 400; overflow-wrap: anywhere; }
-.console-trace li[data-verdict="deny"], .console-trace li[data-verdict="error"] { border-left-color: var(--console-guard); background: var(--console-guard-soft); }
+.console-trace li[data-verdict="deny"], .console-trace li[data-verdict="error"], .console-trace__list > li[data-verdict="deny"]:has(details[open]), .console-trace__list > li[data-verdict="error"]:has(details[open]) { border-left-color: var(--console-guard); background: var(--console-guard-soft); }
 .console-pop { position: absolute; right: 2px; top: 4px; width: 28px; height: 28px; border: 0; background: transparent; color: var(--console-link); cursor: pointer; z-index: 1; }
 .console-pop:hover { background: var(--console-page); }
 .console-trace .sdp { margin: 0; min-width: 0; overflow-wrap: anywhere; }

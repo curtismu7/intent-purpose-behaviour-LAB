@@ -25,7 +25,7 @@ vi.mock("@xyflow/react", async (importOriginal) => {
   return {
     Background: () => null, BackgroundVariant: { Dots: "dots" }, Controls: () => <span data-testid="inherited-zoom-controls" />, getBezierPath: actual.getBezierPath, getViewportForBounds: actual.getViewportForBounds,
     Handle: () => null, MarkerType: { ArrowClosed: "arrow" }, Panel: ({ children }) => <div>{children}</div>, Position: { Top: "top", Bottom: "bottom", Left: "left", Right: "right" },
-    ReactFlow: ({ nodes = [], edges = [], nodeTypes, children }) => <div data-testid="console-topology-mock"><div><svg>{children}</svg></div><span data-testid="console-nodes">{nodes.map((n) => `${n.id}:${n.position.x},${n.position.y}:${n.data?.state || "seen"}:${n.data?.refused ? "refused" : ""}`).join(",")}</span><span data-testid="console-edges">{edges.map((e) => `${e.id}:${e.sourceHandle}>${e.targetHandle}:${e.data?.sag || 0}`).join(",")}</span>{nodes.map((n) => { const Node = nodeTypes[n.type]; return <div key={n.id}><Node data={n.data} /></div>; })}</div>,
+    ReactFlow: ({ nodes = [], edges = [], nodeTypes, children }) => <div data-testid="console-topology-mock"><div><svg>{children}</svg></div><span data-testid="console-nodes">{nodes.map((n) => `${n.id}:${n.position.x},${n.position.y}:${n.data?.state || "seen"}:${n.data?.refused ? "refused" : ""}`).join(",")}</span><span data-testid="console-edges">{edges.map((e) => `${e.id}:${e.sourceHandle}>${e.targetHandle}:${e.data?.sag || 0}:${e.className || ""}`).join(",")}</span>{nodes.map((n) => { const Node = nodeTypes[n.type]; return <div key={n.id}><Node data={n.data} /></div>; })}</div>,
     ReactFlowProvider: provider, useNodesInitialized: () => true, useNodesState: (initial) => [initial, vi.fn(), vi.fn()], useReactFlow: () => rf, useUpdateNodeInternals: () => rf.remeasure,
   };
 });
@@ -355,6 +355,72 @@ describe("Console optional props, held runs and neutral actors", () => {
     fireEvent.click(preset);
     expect(f.onAsk).toHaveBeenCalledOnce();
   });
+  test("the diagram retains its supplied actors in the resizable canvas before a run", () => {
+    fixture({ graph: { nodes: [{ id: "agent", label: "Travel agent" }], edges: [] }, run: { hops: [], shown: [], live: { shown: [], done: true, playing: false } } });
+    expect(screen.getByTestId("console-diagram-canvas")).toContainElement(screen.getByRole("button", { name: "Travel agent: show details" }));
+  });
+
+  test("a supplied graph draws its neutral default before a run, after Start over and across mode changes", () => {
+    const graph = {
+      nodes: [{ id: "browser", label: "Customer" }, { id: "agent", label: "Travel agent" }, { id: "idp", label: "Sign-in service" }, { id: "api", label: "Trips service" }],
+      edges: [
+        { source: "browser", target: "agent" },
+        { source: "agent", target: "idp" },
+        { source: "agent", target: "api" },
+      ],
+    };
+    const f = fixture({ graph, run: { hops: [], shown: [], live: { shown: [], done: true, playing: false }, mode: "mock", runKey: "before" } });
+    const expectNeutral = () => {
+      expect(screen.queryByTestId("topology-empty")).toBeNull();
+      expect(screen.getByTestId("console-empty-run")).toHaveTextContent("Only the steps the run actually reports");
+      expect(screen.getByTestId("console-nodes")).toHaveTextContent("browser:0,0:idle");
+      expect(screen.getByTestId("console-nodes")).toHaveTextContent("api:600,0:idle");
+      expect(screen.getByRole("button", { name: "Travel agent: show details" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Trips service: show details" })).toBeInTheDocument();
+      expect(screen.getByTestId("console-edges")).toHaveTextContent("hdefault-0");
+      expect(screen.getByTestId("console-edges")).toHaveTextContent("hdefault-2");
+      expect(screen.getByTestId("console-edges")).toHaveTextContent("tp-edge--future");
+      expect(screen.getByTestId("console-edges")).not.toHaveTextContent(/tp-edge--now|tp-edge--deny/);
+      expect(screen.queryByText(/1\. |2\. |Ask$|Push$|Token$/)).toBeNull();
+      expect(screen.queryByTestId("console-progress-status")).toBeNull();
+      expect(screen.getByTestId("tokens-empty")).toHaveTextContent("No token has been carried yet");
+      for (const id of ["0", "1", "2"]) expect(screen.getByTestId(`dk-label-hdefault-${id}`)).toHaveAttribute("data-state", "pending");
+      expect(screen.getByTestId("console-edges")).not.toHaveTextContent(/undefined/);
+      expect(document.querySelectorAll('[data-testid^="dk-label-h"][data-state="complete"]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-testid^="tp-node-"][data-state="deny"]')).toHaveLength(0);
+    };
+    expectNeutral();
+    f.result.rerender(<ConsoleViews {...f} run={{ ...f.run, runKey: "reset", mode: "real" }} />);
+    expectNeutral();
+  });
+
+  test("actor-only and self-edge supplied graphs keep every actor neutral before a run", () => {
+    for (const edges of [[], [{ source: "agent", target: "agent" }]]) {
+      fixture({ graph: { nodes: [{ id: "browser", label: "Customer" }, { id: "agent", label: "One agent" }], edges }, run: { hops: [], shown: [], live: { shown: [], done: true, playing: false }, mode: "mock", runKey: "actors-only" } });
+      expect(screen.queryByTestId("topology-empty")).toBeNull();
+      expect(screen.getByRole("button", { name: "Customer: show details" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "One agent: show details" })).toBeInTheDocument();
+      expect(screen.getByTestId("console-nodes")).toHaveTextContent("browser:0,0:idle");
+      expect(screen.getByTestId("console-nodes")).toHaveTextContent("agent:240,0:idle");
+      expect(screen.getByTestId("console-edges")).toBeEmptyDOMElement();
+      expect(screen.getByTestId("tokens-empty")).toHaveTextContent("No token has been carried yet");
+      expect(screen.queryByTestId("console-progress-status")).toBeNull();
+      cleanup();
+    }
+  });
+
+  test("an expanded failed Activity row outranks the generic expanded-row success color", () => {
+    const css = readFileSync(join(process.cwd(), "src/agent-run/console.css"), "utf8");
+    const failed = css.match(/\.console-trace li\[data-verdict="deny"\], \.console-trace li\[data-verdict="error"\]([^{}]*)\{([^}]+)\}/);
+    expect(failed).not.toBeNull();
+    expect(failed[1]).toContain(', .console-trace__list > li[data-verdict="deny"]:has(details[open]), .console-trace__list > li[data-verdict="error"]:has(details[open]) ');
+    expect(failed[2]).toMatch(/border-left-color:\s*var\(--console-guard\)/);
+    fixture();
+    fireEvent.click(screen.getByRole("button", { name: "Expand step 2" }));
+    const row = document.querySelector('.console-trace li[data-verdict="deny"]');
+    expect(row.querySelector("details").open).toBe(true);
+  });
+
   test("generic actors use the registry and a supplied graph keeps its domain wording", () => {
     fixture();
     expect(screen.getByRole("button", { name: "Agent: show details" })).toBeInTheDocument();

@@ -385,8 +385,8 @@ function Canvas({ hops, shown, selected, onSelect, graph, JsonView, futureEdges 
     open: (id) => setOpen(id), close: () => setOpen(null),
     link: (id) => { const u = new URL(window.location.href); u.searchParams.set("box", id); return u.toString(); },
   }), []);
-  const pick = useCallback((item) => onSelect(Number(String(item.id).slice(1))), [onSelect]);
-  const pickIfRevealed = (item) => seenSet.has(Number(String(item.id).slice(1))) && pick(item);
+  const pick = useCallback((item) => onSelect?.(Number(String(item.id).slice(1))), [onSelect]);
+  const pickIfRevealed = (item) => onSelect && seenSet.has(Number(String(item.id).slice(1))) && pick(item);
 
   return (
     <>
@@ -530,6 +530,11 @@ export function centerCompactPaths(positions, hops) {
 }
 
 export default function TopologyView({ runKey = 0, ...props }) {
-  if (!props.hops.length) return <p className="empty-state" data-testid="topology-empty">Run a use case to draw who talks to whom.</p>;
-  return <ReactFlowProvider key={runKey}><Canvas {...props} /></ReactFlowProvider>;
+  // A supplied Console graph is geometry, not evidence. Give its routes blank, idle hops so
+  // the actors and connecting path can be drawn before a run without manufacturing outcomes.
+  const graphHops = !props.hops.length && props.futureEdges && props.graph?.nodes?.length
+    ? props.graph.edges.filter((edge) => edge.source !== edge.target).map((edge, i) => ({ n: `default-${i}`, from: edge.source, to: edge.target, title: "", kind: "" }))
+    : props.hops;
+  if (!graphHops.length && !props.graph?.nodes?.length) return <p className="empty-state" data-testid="topology-empty">Run a use case to draw who talks to whom.</p>;
+  return <ReactFlowProvider key={runKey}><Canvas {...props} hops={graphHops} shown={props.hops.length ? props.shown : []} onSelect={props.hops.length ? props.onSelect : undefined} /></ReactFlowProvider>;
 }

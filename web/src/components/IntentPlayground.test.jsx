@@ -1,7 +1,19 @@
 import { fireEvent, act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
+import AgentColumn from "../agent-run/AgentColumn.jsx";
+import ConsoleViews from "../agent-run/ConsoleViews.jsx";
 import IntentPlayground from "./IntentPlayground";
+
+vi.mock("../agent-run/ConsoleViews.jsx", async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, default: (props) => { globalThis.__ipbGraph = props.graph; return actual.default(props); } };
+});
+
+vi.mock("../agent-run/AgentColumn.jsx", async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, default: (props) => { globalThis.__ipbAgentProps = props; return actual.default(props); } };
+});
 
 const presets = [
   { id: "flight_departure", text: "What time does my flight to Denver leave?", category: "PingAir requests" },
@@ -51,6 +63,89 @@ const renderPage = () => render(<IntentPlayground onReset={() => {}} active />);
 const sendPreset = async (user, id) => { await user.click(await screen.findByTestId(`console-prompt-${id}`)); await waitFor(() => expect(requests).toHaveLength(1)); await screen.findByText(/lab comparison only/); };
 
 describe("PingAir intent playground", () => {
+  it("draws the neutral actor and path graph on opening, Reset and mode changes without manufacturing evidence", async () => {
+    globalThis.fetch = vi.fn(async (url, init = {}) => {
+      if (url === "/api/intents/playground" && init.method !== "POST") return response({ ...cfg, realAvailable: true });
+      if (url === "/api/intents/playground" && init.method === "POST") return response(result("Score", ["self_service"]));
+      return response({}, 404);
+    });
+    const user = userEvent.setup(); renderPage();
+    await screen.findByDisplayValue("Mock · offline / recorded");
+    const expectNeutral = async (label) => {
+      await screen.findByTestId("console-diagram-canvas");
+      expect(screen.queryByTestId("topology-empty")).toBeNull();
+      expect(screen.getByTestId("console-empty-run")).toHaveTextContent("Only the steps the run actually reports");
+      expect(screen.getByTestId("tp-node-browser")).toHaveTextContent("You");
+      expect(screen.getByTestId("tp-node-browser")).toHaveAttribute("data-state", "idle");
+      expect(screen.getByTestId("tp-node-encoder")).toHaveTextContent(label);
+      expect(screen.getByTestId("tp-node-encoder")).toHaveAttribute("data-state", "idle");
+      expect(screen.getByTestId("tp-node-browser").parentElement).toHaveStyle({ transform: "translate(0px,0px)" });
+      expect(screen.getByTestId("tp-node-encoder")).toBeTruthy();
+      expect(globalThis.__ipbGraph.edges).toEqual([
+        { source: "browser", target: "encoder" },
+        { source: "encoder", target: "browser" },
+      ]);
+      expect(screen.getByTestId("topology-canvas")).not.toHaveTextContent(/undefined/);
+      expect(document.querySelectorAll(".tp-edge--now, .tp-edge--deny")).toHaveLength(0);
+      expect(screen.queryByTestId("console-progress-status")).toBeNull();
+      expect(screen.getByTestId("tokens-empty")).toHaveTextContent("No token has been carried yet");
+    };
+    await expectNeutral("Recorded scores");
+    await user.selectOptions(await screen.findByLabelText("Playground scoring mode"), "real");
+    await expectNeutral("Local encoder");
+    await user.click(screen.getByTestId("reset"));
+    await waitFor(() => expect(screen.getByLabelText("Playground scoring mode")).toHaveValue("mock"));
+    await expectNeutral("Recorded scores");
+    expect(screen.getByLabelText("Playground scoring mode")).toHaveValue("mock");
+  });
+
+  it("replaces a successful turn and recalled composer history with the response's masked text while retaining the original only for resubmission", async () => {
+    const user = userEvent.setup(); renderPage();
+    const editor = await screen.findByTestId("composer-input");
+    fireEvent.change(editor, { target: { value: "Reset password: x1y2z3" } });
+    globalThis.fetch = vi.fn(async (url, init = {}) => {
+      if (url === "/api/intents/playground" && init.method !== "POST") return response(cfg);
+      if (url === "/api/intents/playground" && init.method === "POST") {
+        const body = JSON.parse(init.body); requests.push(body);
+        return response(result(body.text.replace("x1y2z3", "[masked]"), body.intentIds));
+      }
+      return response({}, 404);
+    });
+    await waitFor(() => expect(screen.getByTestId("composer-send")).not.toHaveAttribute("aria-disabled", "true"));
+    await user.click(screen.getByTestId("composer-send"));
+    expect(await screen.findByText("Reset password: [masked]")).toBeTruthy();
+    expect(within(document.querySelector(".agentcol")).queryByText(/x1y2z3/)).toBeNull();
+    await user.click(screen.getByLabelText("Tick status_check"));
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[0].text).toBe("Reset password: x1y2z3");
+    expect(requests[1].text).toBe("Reset password: x1y2z3");
+    await waitFor(() => expect(screen.getByTestId("turn-answer-text")).toHaveTextContent("Reset password: [masked]"));
+    await waitFor(() => expect(globalThis.__ipbAgentProps.composer.history).toEqual(["Reset password: [masked]"]));
+    expect(globalThis.__ipbAgentProps.composer.history).not.toContain("Reset password: x1y2z3");
+    // The ported composer is covered by shared-kit keyboard tests; Chromium verifies actual ArrowUp recall.
+  });
+
+  it("keeps one masked entry when an already-masked request is submitted again", async () => {
+    renderPage();
+    globalThis.fetch = vi.fn(async (url, init = {}) => {
+      if (url === "/api/intents/playground" && init.method !== "POST") return response(cfg);
+      if (url === "/api/intents/playground" && init.method === "POST") {
+        const body = JSON.parse(init.body); requests.push(body);
+        return response(result(body.text, body.intentIds));
+      }
+      return response({}, 404);
+    });
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const editor = await screen.findByTestId("composer-input");
+      fireEvent.change(editor, { target: { value: "Reset password: [masked]" } });
+      await waitFor(() => expect(screen.getByTestId("composer-send")).not.toHaveAttribute("aria-disabled", "true"));
+      fireEvent.submit(editor.closest("form"));
+      await waitFor(() => expect(requests).toHaveLength(attempt + 1));
+      await waitFor(() => expect(globalThis.__ipbAgentProps.composer.history).toEqual(["Reset password: [masked]"]));
+      expect(globalThis.__ipbAgentProps.turns.at(-1).you).toBe("Reset password: [masked]");
+    }
+  });
+
   it("opens on Console, fills and immediately sends a preset, and keeps the same draft and run in Details", async () => {
     const user = userEvent.setup(); renderPage();
     expect(await screen.findByTestId("console-view")).toBeTruthy();
@@ -380,7 +475,8 @@ describe("PingAir intent playground", () => {
     await user.click(await screen.findByTestId("console-prompt-own_booking"));
     await waitFor(() => expect(pendingScores).toHaveLength(1));
     await act(async () => pendingScores.shift()());
-    await screen.findByText(/old hidden run/);
+    await screen.findByTestId("turn-answer-text");
+    expect(screen.getByTestId("turn-answer-text")).toHaveTextContent("old hidden run");
     await user.click(screen.getByRole("button", { name: "Show details" }));
     await user.click(screen.getByRole("button", { name: "Compare" }));
     await waitFor(() => expect(pendingCompares).toHaveLength(1));

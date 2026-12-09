@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ConsoleViews, { nextConsoleStep } from "../agent-run/ConsoleViews.jsx";
 import AgentColumn from "../agent-run/AgentColumn.jsx";
 import EvidenceColumn from "../agent-run/EvidenceColumn.jsx";
@@ -98,6 +98,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
   const mounted = useRef(true);
   const state = useRef(null);
   const runRef = useRef(null);
+  const requestText = useRef(null);
   const preservedDraft = useRef(null);
   const retryText = useRef(null);
   const current = { config, ticked, threshold, inherit, own, ownIds, mode };
@@ -112,6 +113,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
   const activeRef = useRef(active);
   const clearEvidence = useCallback(() => {
     generation.current += 1; busyRef.current = false;
+    requestText.current = null;
     preservedDraft.current = null;
     setBusy(false); setRun(null); setError(null); setNotice(null);
     setCatalogueRevision((revision) => revision + 1);
@@ -143,8 +145,9 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
     reconciliationPending.current = true;
     setReconciling(true);
     preservedDraft.current = null;
-    setBusy(false); setRun(null); setDraft(""); setHistory([]); setError(null); setNotice(null); setInherit(false); setOwn(false); setOwnIds(null); setResetN((n) => n + 1);
-    state.current = { ...state.current, inherit: false, own: false, ownIds: null };
+    requestText.current = null;
+    setMode("mock"); setBusy(false); setRun(null); setDraft(""); setHistory([]); setError(null); setNotice(null); setInherit(false); setOwn(false); setOwnIds(null); setResetN((n) => n + 1);
+    state.current = { ...state.current, mode: "mock", inherit: false, own: false, ownIds: null };
     // Parent Reset returns the signal it publishes, so self-Reset marks that signal handled first.
     if (notify && onReset) {
       const signal = await onReset();
@@ -184,18 +187,28 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
     const restoreDraft = preservedDraft.current;
     preservedDraft.current = null;
     retryText.current = { text, restoreDraft: restoreDraft ?? text };
+    requestText.current = text; // Resubmission only; completed transcript and history use the sanitized reply.
     busyRef.current = true;
     setDraft(""); setError(null); setNotice(null); setBusy(true);
-    setHistory((old) => [...old, text]);
+    setHistory((old) => old.at(-1) === text ? old : [...old, text]);
     setRun({ text, body, key: runKey, result: null });
     try {
       const answer = await postJson("/api/intents/playground", body);
       if (generation.current !== id) return false; // Reset, mode change or a newer run owns this screen.
-      if (answer.ok) setRun({ text, body, key: runKey, result: answer.body });
-      else { setError(answer.body.message || answer.body.detail || answer.body.error || "The run failed."); setDraft(retryText.current.restoreDraft); setRun(null); }
+      if (answer.ok) {
+        setRun({ text, displayText: answer.body.text, key: runKey, result: answer.body });
+        setHistory((old) => {
+          const prior = old.lastIndexOf(text);
+          const replaced = prior < 0 ? [...old, answer.body.text] : old.map((entry, index) => index === prior ? answer.body.text : entry);
+          return replaced.filter((entry, index) => entry !== replaced[index - 1]);
+        });
+      } else {
+        requestText.current = null;
+        setError(answer.body.message || answer.body.detail || answer.body.error || "The run failed."); setDraft(retryText.current.restoreDraft); setRun(null);
+      }
       return answer.ok;
     } catch {
-      if (generation.current === id) { setError("The run could not reach this lab. Your draft has been restored; no verdict was produced."); setDraft(retryText.current.restoreDraft); setRun(null); }
+      if (generation.current === id) { requestText.current = null; setError("The run could not reach this lab. Your draft has been restored; no verdict was produced."); setDraft(retryText.current.restoreDraft); setRun(null); }
       return false;
     } finally {
       if (generation.current === id) { busyRef.current = false; setBusy(false); }
@@ -204,7 +217,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
   const rescore = useCallback((override) => {
     // Control changes are offline in Mock. Real is an explicit run: no silent
     // re-embedding of the last request merely because a checkbox or slider moved.
-    if (state.current.mode === "mock" && runRef.current && !busyRef.current) void submit(runRef.current.text, override);
+    if (state.current.mode === "mock" && runRef.current && !busyRef.current && requestText.current) void submit(requestText.current, override);
   }, [submit]);
   const changeSelection = (next, agent = false) => {
     if (agent) setOwnIds(next); else setTicked(next);
@@ -222,6 +235,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
   const changeMode = (next) => {
      if (busyRef.current || reconciling || !active) return; // the TopMenu mode buttons do not own a busy prop
     generation.current += 1; busyRef.current = false;
+    requestText.current = null;
     preservedDraft.current = null;
     setMode(next); setBusy(false); setRun(null); setError(null); setNotice(null); setDraft("");
     state.current = { ...state.current, mode: next };
@@ -249,6 +263,10 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
   };
   const step = nextConsoleStep({ hops: run?.result?.hops || [], live });
   const result = run?.result;
+  const graph = useMemo(() => ({
+    nodes: [{ id: "browser", label: "You" }, { id: "encoder", label: mode === "real" ? "Local encoder" : "Recorded scores" }],
+    edges: [{ source: "browser", target: "encoder" }, { source: "encoder", target: "browser" }],
+  }), [mode]);
   const compareBody = {
     ...(inherit || own
       ? { applicationIntentIds: ticked, agentIntentIds: own ? ownIds ?? ticked : ticked, useOwnIntentSelection: own }
@@ -273,13 +291,13 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
   if (!config) return <p className="muted">Loading the intent playground…</p>;
   const evidence = <><EvidenceColumn JsonView={Json} working={busy || live.playing} hops={run?.result?.hops || []} shown={live.shown} started={Boolean(run)} selected={null} onSelect={() => {}} onCloseDetail={() => {}} runKey={run?.key} onReplay={live.replay} saveTurns={[]} flowControls={live} onSkip={live.skip} decision={null} real={mode === "real"} starterCast={[{ id: "browser", label: "You" }, { id: "encoder", label: mode === "real" ? "Local encoder" : "Recorded scores" }]} /></>;
   return <div className="intent-playground" data-active={active}>
-    <ConsoleViews externalHeader={!active} labId="intent-purpose-behaviour-LAB" prompts={config.presets} usedPrompts={history} busy={busy || reconciling || live.playing} onFill={(text) => { preservedDraft.current = draft; setDraft(text); }} onAsk={submit}
+    <ConsoleViews graph={graph} externalHeader={!active} labId="intent-purpose-behaviour-LAB" prompts={config.presets} usedPrompts={history} busy={busy || reconciling || live.playing} onFill={(text) => { preservedDraft.current = draft; setDraft(text); }} onAsk={submit}
       shellBar={{ brand: { mark: "IPB", name: "Intent playground · PingAir", href: "#playground" }, mode: { value: mode, onChange: changeMode, realAvailable: config.realAvailable }, onReset: () => reset(), extra: active && onBack ? <button type="button" className="tbtn" onClick={onBack}>Secondary pages</button> : null }}
       run={{ hops: run?.result?.hops || [], shown: live.shown, live, selected: null, onSelect: () => {}, runKey: run?.key, JsonView: Json, mode }}
       intro={{ ...INTRO, step: (hop) => hop?.n === 1 ? `${mode === "real" ? "Real local encoder" : "Mock recorded scores"} · no gateway call` : "Lab comparison only; no tokens and no gateway decision" }}
       agent={<AgentColumn key={resetN} agent={{ initials: "PA", name: "PingAir passenger-service agent", actingFor: "an airline passenger-service operator" }} now={nowOf(live)} live={live} status={busy ? "running" : result ? "done" : error ? "refused" : "ready"}
         starter={{ title: "Which intents does this agent need?", blurb: "Pick a PingAir request, tick intents and see the evidence. A score is not a gateway decision." }}
-        turns={run ? [{ id: run.key, you: run.text, working: busy || !result, text: result?.summary, steps: live.shown }] : []}
+        turns={run ? [{ id: run.key, you: result ? run.displayText : run.text, working: busy || !result, text: result?.summary, steps: live.shown }] : []}
         composer={{ kind: "chat", multiLine: true, value: draft, onChange: setDraft, onSubmit: () => submit(draft), running: busy || reconciling, maxLength: 2000, placeholder: "Ask a PingAir passenger-service request", history, step: { disabled: !step, onStep: () => { if (step) live.stepForward(); }, title: "Reveal one recorded evidence entry; sends nothing" }, suggestions: { items: config.presets } }} panel={panels} />}
       layoutProps={{ evidence }} details={(slot) => <main id="main" className="intent-details">{slot}<div className="intent-details__content"><ScoreEvidence result={result} /><Compare body={compareBody} disabled={busy || reconciling} resetKey={`${active}:${resetN}:${catalogueRevision}`} reconciling={reconciling} /></div></main>}
       overlays={<>{error && <div className="intent-error" role="alert">{error}<button type="button" onClick={() => { if (retryText.current) { const retry = retryText.current; preservedDraft.current = retry.restoreDraft; void submit(retry.text, { retry: true }); } }}>Retry</button></div>}<ModeModal mode={mode} suppress={!active || modeNoticeSeen} storageKey="ipb-playground-mode" lines={{ mock: "MOCK: offline recorded scores; free text uses the labelled word-overlap stand-in. This is a lab comparison, never a gateway decision.", real: "REAL: scores come from your owner-configured local encoder with a five-second timeout. No tenant or gateway is called; failures never fall back to Mock." }} /></>}
