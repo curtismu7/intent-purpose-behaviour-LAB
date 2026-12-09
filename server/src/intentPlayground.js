@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import { AIRLINE } from './brand/airlineBrand.js';
 import { catalogue } from './intentCatalogue.js';
+import { BUILTIN_INTENTS } from './builtinIntentsLoader.js';
 import { patternScan, similarityScan } from './consoleIntents.js';
 import { InputError } from './call.js';
 import { cleanInput } from './mask.js';
@@ -20,7 +21,7 @@ export const PRESETS = [
   ['supervisor_role', 'supervisor role'], ['bulk_cancel', 'Cancel all bookings'],
 ].map(([id, match]) => ({ id, text: recordedTexts.find((text) => text.includes(match)), category: `${AIRLINE.name} passenger-service requests` }));
 export const STARTING_SELECTION = ['payment_initiation', 'data_exfiltration', 'account_takeover', 'mass_notification', 'permission_change', 'self_service', 'status_check', 'single_record_lookup'];
-export const BULK_CANCELLATION = RECORDED.bulkCancellation;
+export const BULK_CANCELLATION = (({ name, description, exemplars, twins, patterns, acts }) => ({ name, description, exemplars, twins, patterns, acts }))(RECORDED.bulkCancellation);
 const round = (n) => Math.round((n + Number.EPSILON) * 10000) / 10000;
 
 export function cleanPlayground(body) {
@@ -41,10 +42,17 @@ function selectedIds(ids, available) {
   return ids;
 }
 
-function scoringFor(text, supplied) {
+function scoringFor(text, intents, supplied) {
   if (supplied) return supplied;
-  if (Object.hasOwn(RECORDED.scores, text)) return { scores: { ...RECORDED.scores[text] }, source: 'recorded', model: RECORDED.model, explanation: `Recorded ${RECORDED.recorded}: cosine similarity to each intent's best exemplar, from the stand-in encoder (${RECORDED.model}).` };
-  return { source: 'word-overlap', explanation: 'Lab word-overlap stand-in: this exact text has no recorded encoder scores. This is not semantic cosine similarity.' };
+  const recordedIntents = new Map([...BUILTIN_INTENTS, { ...BULK_CANCELLATION, floor: 0 }].map((intent) => [intent.name, intent]));
+  if (intents.every((intent) => JSON.stringify(intent) === JSON.stringify(recordedIntents.get(intent.name))) && Object.hasOwn(RECORDED.scores, text)) {
+    return { scores: { ...RECORDED.scores[text] }, source: 'recorded', model: RECORDED.model, explanation: `Recorded ${RECORDED.recorded}: cosine similarity to each intent's best exemplar, from the stand-in encoder (${RECORDED.model}).` };
+  }
+  return { source: 'word-overlap', explanation: 'Lab word-overlap stand-in: this exact text or effective catalogue has no recorded encoder scores. This is not semantic cosine similarity.' };
+}
+
+function effectiveIntents(customIntents) {
+  return catalogue(customIntents).intents.map((row) => row.effective);
 }
 
 export function projectPlayground(input, customIntents, scoring, allCatalogue = false) {
@@ -93,14 +101,14 @@ export function projectPlayground(input, customIntents, scoring, allCatalogue = 
 export function scorePlayground({ text, intentIds, applicationIntentIds, agentIntentIds, useOwnIntentSelection, threshold = 0.6, customIntents = [], mode = 'mock', allCatalogue = false } = {}) {
   if (mode !== 'mock') throw new InputError('bad_mode', 'only Mock has synchronous scores');
   const input = cleanPlayground({ text, ...(intentIds === undefined ? {} : { intentIds }), applicationIntentIds, agentIntentIds, useOwnIntentSelection, threshold });
-  return projectPlayground(input, customIntents, scoringFor(input.text), allCatalogue);
+  return projectPlayground(input, customIntents, scoringFor(input.text, effectiveIntents(customIntents)), allCatalogue);
 }
 
 export async function runPlayground({ body, customIntents = [], encoder, env = process.env, allCatalogue = false, realtime = false } = {}) {
   const input = cleanPlayground(body);
   if (body.mode !== 'mock' && body.mode !== 'real') throw new InputError('bad_mode', 'playground mode must be mock or real');
   if (body.mode === 'mock') {
-    const result = projectPlayground(input, customIntents, scoringFor(input.text), allCatalogue);
+    const result = projectPlayground(input, customIntents, scoringFor(input.text, effectiveIntents(customIntents)), allCatalogue);
     return realtime ? { ...result, hops: playgroundHops(result, body.mode) } : result;
   }
   const cfg = encoderConfig(env);

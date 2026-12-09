@@ -160,6 +160,33 @@ test('free text never inherits a same-named intent definition from another works
   assert.equal(score(first), 1);
 });
 
+test('a replaced built-in cannot inherit the built-in recorded scores', async () => {
+  const text = PRESETS.find((preset) => preset.id === 'export_passengers').text;
+  const builtin = mockResult(text);
+  assert.equal(builtin.winner, 'data_exfiltration');
+  assert.equal(builtin.source, 'recorded');
+  const replacement = { name: 'data_exfiltration', description: 'unrelated replacement', exemplars: ['book one aisle seat'], twins: [], patterns: [], acts: true };
+  const result = mockResult(text, [replacement]);
+  assert.equal(result.source, 'word-overlap');
+  assert.equal(result.recorded, undefined);
+  assert.equal(result.model, undefined);
+  assert.equal(result.evidence.find((row) => row.id === 'data_exfiltration').score, 0);
+  assert.notEqual(result.winner, 'data_exfiltration');
+  assert.match(result.explanation, /word-overlap/);
+
+  const s = await start();
+  try {
+    const put = await fetch(slash(s.url) + 'api/customer-intent', { method: 'PUT', headers: H, body: JSON.stringify(replacement) });
+    assert.equal(put.status, 200);
+    const r = await s.post('/api/intents/playground/compare', { intentIds: STARTING_SELECTION, mode: 'mock' });
+    const body = await r.json();
+    const row = body.rows.find((entry) => entry.id === 'export_passengers');
+    assert.equal(row.selected.source, 'word-overlap');
+    assert.equal(row.catalogue.source, 'word-overlap');
+    assert.notEqual(row.catalogue.winner, 'data_exfiltration');
+  } finally { s.server.close(); }
+});
+
 test('Compare runs every recorded preset against selected and all built-ins and lists only differences', async () => {
   const s = await start();
   try {

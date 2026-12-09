@@ -39,6 +39,7 @@ export function createEncoder({ env = process.env, fetchFn = fetch } = {}) {
     // result is returned only after every batch has passed the same validation.
     const vectors = [];
     let model;
+    let dimension;
     for (let start = 0; start < input.length; start += 32) {
       const batch = input.slice(start, start + 32);
       const signal = AbortSignal.timeout(5000);
@@ -71,6 +72,8 @@ export function createEncoder({ env = process.env, fetchFn = fetch } = {}) {
         throw new EncoderError('encoder_malformed', 'The local encoder response has no usable embedding for every input. No Mock scores were substituted.');
       }
       if (model && body.model !== model) throw new EncoderError('encoder_malformed', 'The encoder changed its model between requests. No Mock scores were substituted.');
+      dimension ??= body.data[0].embedding.length;
+      if (body.data.some((row) => row.embedding.length !== dimension)) throw new EncoderError('encoder_malformed', 'The encoder changed its embedding dimension between requests. No Mock scores were substituted.');
       model = body.model;
       vectors.push(...body.data.map((row) => row.embedding));
     }
@@ -103,6 +106,8 @@ export function createEncoder({ env = process.env, fetchFn = fetch } = {}) {
     }
     const current = await embed([text]);
     if (current.model !== runModel) throw new EncoderError('encoder_malformed', 'The encoder changed its model between requests. No Mock scores were substituted.');
+    const cachedVectors = intents.flatMap((_intent, index) => active.get(keys[index]) || []);
+    if (cachedVectors.some((vector) => vector.length !== current.vectors[0].length)) throw new EncoderError('encoder_malformed', 'The encoder changed its embedding dimension between cached exemplars and the request. No Mock scores were substituted.');
     if (missing.length) { cache.set(runModel, active); cache.set('__model', runModel); }
     return { model: current.model, scores: Object.fromEntries(intents.map((intent, index) => [intent.name, Math.max(0, ...(active.get(keys[index]) || []).map((v) => cosine(current.vectors[0], v)))])) };
   }

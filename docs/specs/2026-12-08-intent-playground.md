@@ -44,12 +44,12 @@ The playground has **Mock** and **Real**. The lab's existing **Live** mode (the 
 4. **Compare** runs every preset against the current selection and against all 25, and lists the verdicts that differ.
 5. Evidence shows every ticked intent's score against the threshold, pattern hits, intents that would have scored higher but are unticked, and the `context.intents.<id>` / `context.intent_patterns.<id>` names a policy would read. Request and Response are separate sections.
 6. **Real** scores come from the encoder bundled in this lab's compose: `IPB_INTENT_ENCODER_URL=http://encoder:8080` by default (loopback or `host.docker.internal` optional outside Docker). `Shelf Start` also starts a one-shot verified model fetch and the encoder; only the encoder waits for the fetch. Mock remains available while it downloads, is down or fails. The run shows the reported model name. CI stubs the encoder; the owner's live run closes the lab.
-7. **Mock** is offline and repeatable: scores for the presets are recorded from the real encoder and committed with their date; free text uses the word-overlap stand-in and says so.
+7. **Mock** is offline and repeatable: scores for the presets are recorded from the real encoder and committed with their date, and are used only while the effective definitions match the recorded built-ins (plus the exactly recorded `bulk_cancellation` when added). Free text, a replaced built-in or any other catalogue change uses the word-overlap stand-in and says so.
 8. The inheritance switch ("use its own intent selection", including an empty list meaning no intent) behaves as `docs/specs/2026-12-03-intent-selection.md` describes.
 
 ## Unhappy paths (each tested)
 - Nothing ticked: "no intent resolved", never "allowed".
-- Encoder unset: Real is locked with the reason. Encoder down, slow (5 s) or malformed: the run shows the error and no verdict; no silent fall-back to Mock scores.
+- Encoder unset: Real is locked with the reason. Encoder down, slow (5 s) or malformed (including an embedding-dimension change across batches, cache or the request): the run shows the error and no verdict; no silent fall-back to Mock scores.
 - Unknown or duplicate intent id, text over 2000 characters, threshold outside 0 to 1: bounded 400.
 - Send while a run is in flight is locked; a late reply never overwrites a newer one.
 

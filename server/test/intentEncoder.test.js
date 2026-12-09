@@ -68,6 +68,28 @@ test('a large warmup is bounded into 32-exemplar requests and never accepts a mo
   await assert.rejects(() => changed.embed(Array.from({ length: 33 }, () => 'example')), (error) => error.code === 'encoder_malformed');
 });
 
+test('embedding dimensions may not change between batches or between cached exemplars and a request', async () => {
+  const changingBatches = createEncoder({ env: { IPB_INTENT_ENCODER_URL: 'http://localhost:8771' }, fetchFn: async (_url, init) => {
+    const input = JSON.parse(init.body).input;
+    return response({ model: 'same-model', data: input.map(() => ({ embedding: input.length === 32 ? [1, 0] : [1, 0, 0] })) });
+  } });
+  await assert.rejects(() => changingBatches.embed(Array.from({ length: 33 }, () => 'example')), (error) => error.code === 'encoder_malformed' && /dimension/.test(error.message));
+
+  const definition = [{ name: 'one', exemplars: ['example'] }];
+  const requestChanged = createEncoder({ env: { IPB_INTENT_ENCODER_URL: 'http://localhost:8771' }, fetchFn: async (_url, init) => {
+    const input = JSON.parse(init.body).input;
+    return response({ model: 'same-model', data: input.map(() => ({ embedding: input[0] === 'example' ? [1, 0] : [1, 0, 0] })) });
+  } });
+  await assert.rejects(() => requestChanged('request', definition), (error) => error.code === 'encoder_malformed' && /dimension/.test(error.message));
+
+  const changedWarmup = createEncoder({ env: { IPB_INTENT_ENCODER_URL: 'http://localhost:8771' }, fetchFn: async (_url, init) => {
+    const input = JSON.parse(init.body).input;
+    return response({ model: 'same-model', data: input.map(() => ({ embedding: input[0] === 'replacement' ? [1, 0, 0] : [1, 0] })) });
+  } });
+  await changedWarmup('request', definition);
+  await assert.rejects(() => changedWarmup('request', [{ name: 'one', exemplars: ['replacement'] }]), (error) => error.code === 'encoder_malformed' && /dimension/.test(error.message));
+});
+
 test('a stalled response body is covered by the same request deadline', async () => {
   const encoder = createEncoder({ env: { IPB_INTENT_ENCODER_URL: 'http://localhost:8771' }, fetchFn: async (_url, init) => ({
     ok: true,
