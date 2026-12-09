@@ -99,6 +99,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
   const state = useRef(null);
   const runRef = useRef(null);
   const requestText = useRef(null);
+  const pendingScoreText = useRef(null);
   const preservedDraft = useRef(null);
   const retryOperation = useRef(null);
   const current = { config, ticked, threshold, inherit, own, ownIds, mode };
@@ -114,6 +115,11 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
   const activeRef = useRef(active);
   const clearEvidence = useCallback(() => {
     generation.current += 1; busyRef.current = false;
+    if (pendingScoreText.current != null) {
+      const pendingText = pendingScoreText.current;
+      setHistory(h => h.filter(entry => entry !== pendingText));
+      pendingScoreText.current = null;
+    }
     requestText.current = null;
     preservedDraft.current = null;
     retryOperation.current = null;
@@ -207,6 +213,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
     preservedDraft.current = null;
     if (!retry) retryOperation.current = null;
     requestText.current = text; // Resubmission only; completed transcript and history use the sanitized reply.
+    pendingScoreText.current = text;
     busyRef.current = true;
     setDraft(""); setError(null); setNotice(null); setBusy(true);
     setHistory((old) => {
@@ -223,6 +230,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
     try {
       const answer = await postJson("/api/intents/playground", body);
       if (generation.current !== id) return false; // Reset, mode change or a newer run owns this screen.
+      pendingScoreText.current = null;
       if (answer.ok) {
         setRun({ text, displayText: answer.body.text, key: runKey, result: answer.body });
         setHistory((old) => {

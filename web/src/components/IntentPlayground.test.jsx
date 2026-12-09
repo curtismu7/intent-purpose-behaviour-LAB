@@ -253,6 +253,28 @@ describe("PingAir intent playground", () => {
     expect(globalThis.__ipbAgentProps.composer.history).toEqual([]);
   });
 
+  it("removes a pending Score's raw history when navigation cancels its later network failure", async () => {
+    let rejectScore;
+    globalThis.fetch = vi.fn(async (url, init = {}) => {
+      if (url === "/api/intents/playground" && init.method !== "POST") return response(cfg);
+      if (init.method === "POST") return new Promise((_resolve, reject) => { rejectScore = () => reject(new Error("offline")); });
+      return response({}, 404);
+    });
+    const user = userEvent.setup(); const page = renderPage();
+    const editor = await screen.findByTestId("composer-input");
+    const secret = "password=NavigationPending123";
+    await user.type(editor, secret); await user.click(screen.getByTestId("composer-send"));
+    await waitFor(() => expect(rejectScore).toBeTypeOf("function"));
+    page.rerender(<IntentPlayground onReset={noopReset} active={false} />);
+    page.rerender(<IntentPlayground onReset={noopReset} active />);
+    await act(async () => rejectScore());
+    await waitFor(() => expect(screen.getByLabelText("use its own intent selection")).toBeEnabled());
+    expect(globalThis.__ipbAgentProps.composer.history).toEqual([]);
+    fireEvent.keyDown(screen.getByTestId("composer-input"), { key: "ArrowUp" });
+    expect(screen.getByTestId("composer-input")).toHaveValue("");
+    expect(within(document.querySelector(".agentcol")).queryByText(/NavigationPending123/)).toBeNull();
+  });
+
   it("keeps the draft after a failed run, shows no verdict and offers an explicit retry", async () => {
     globalThis.fetch = vi.fn(async (url, init = {}) => init.method === "POST" ? response({ error: "encoder_unreachable", message: "The local encoder is unreachable." }, 502) : response({ ...cfg, realAvailable: true }));
     const user = userEvent.setup(); renderPage();
