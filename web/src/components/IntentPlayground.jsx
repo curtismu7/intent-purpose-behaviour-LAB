@@ -129,7 +129,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
       const ownSelected = first ? null : state.current.ownIds?.filter((id) => available.has(id)) ?? null;
       setConfig(cfg); setTicked(selected); setOwnIds(ownSelected);
       if (first) setThreshold(cfg.threshold);
-      state.current = { ...state.current, config: cfg, ticked: selected, ownIds: ownSelected };
+      state.current = { ...state.current, config: cfg, ticked: selected, ownIds: ownSelected, ...(first ? { threshold: cfg.threshold } : {}) };
       if (!first) clearEvidence();
       reconciliationPending.current = false;
       setReconciling(false);
@@ -163,9 +163,14 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
     if (!active && activeRef.current) clearEvidence(); // synchronous before passive effects: no hidden stale interval
     activeRef.current = active;
     if (active && state.current.config) {
+      const resetLoadPending = reconciliationPending.current;
       clearEvidence();
-      reconciliationPending.current = true;
       setReconciling(true);
+      reconciliationPending.current = true;
+      // Reset also runs while hidden: do not supersede its defaults-restoring load.
+      if (resetLoadPending) return;
+      void load();
+      return;
     }
     if (active || !state.current.config) void load();
   }, [active, load, clearEvidence]);

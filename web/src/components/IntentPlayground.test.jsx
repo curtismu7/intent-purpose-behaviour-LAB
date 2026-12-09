@@ -59,7 +59,8 @@ beforeEach(() => {
   });
 });
 afterEach(() => { cleanup(); globalThis.fetch = original; vi.restoreAllMocks(); });
-const renderPage = () => render(<IntentPlayground onReset={() => {}} active />);
+const noopReset = () => {};
+const renderPage = () => render(<IntentPlayground onReset={noopReset} active />);
 const sendPreset = async (user, id) => { await user.click(await screen.findByTestId(`console-prompt-${id}`)); await waitFor(() => expect(requests).toHaveLength(1)); await screen.findByText(/lab comparison only/); };
 
 describe("PingAir intent playground", () => {
@@ -495,6 +496,45 @@ describe("PingAir intent playground", () => {
     await waitFor(() => expect(pendingCompares).toHaveLength(2));
     await act(async () => pendingCompares[1]());
     expect(await screen.findByTestId("compare-results")).toBeTruthy();
+  });
+
+  it("keeps defaults authoritative when returning overlaps an external Reset reload", async () => {
+    const catalogueLoads = [];
+    const catalogueRequests = [];
+    globalThis.fetch = vi.fn(async (url, init = {}) => {
+      if (url === "/api/intents/playground" && init.method !== "POST") {
+        catalogueRequests.push(catalogueLoads.length);
+        if (catalogueRequests.length > 1) return new Promise((resolve) => catalogueLoads.push(() => resolve(response(cfg))));
+        return response(cfg);
+      }
+      if (url === "/api/intents/playground" && init.method === "POST") {
+        const body = JSON.parse(init.body); requests.push(body);
+        return response(result(body.text, body.intentIds, body.threshold));
+      }
+      return response({}, 404);
+    });
+    const user = userEvent.setup(); const page = renderPage();
+    await waitFor(() => expect(screen.getByLabelText("Tick account_takeover")).toBeChecked());
+    for (const name of cfg.startingSelection) await user.click(screen.getByLabelText(`Tick ${name}`));
+    await user.click(screen.getByLabelText("Tick payment_initiation"));
+    fireEvent.change(screen.getByLabelText("Lab threshold"), { target: { value: "0.83" } });
+    expect(screen.getByLabelText("Tick account_takeover")).not.toBeChecked();
+    expect(screen.getByLabelText("Lab threshold")).toHaveValue("0.83");
+    page.rerender(<IntentPlayground onReset={noopReset} active={false} resetSignal={0} />);
+    await act(async () => page.rerender(<IntentPlayground onReset={noopReset} active={false} resetSignal={1} />));
+    await waitFor(() => expect(catalogueLoads).toHaveLength(1));
+    page.rerender(<IntentPlayground onReset={noopReset} active resetSignal={1} />);
+    expect(catalogueLoads).toHaveLength(1);
+    await act(async () => catalogueLoads[0]());
+    await waitFor(() => expect(screen.getByLabelText("use its own intent selection")).toBeEnabled());
+    expect(screen.getByLabelText("Tick self_service")).toBeChecked();
+    expect(screen.getByLabelText("Tick account_takeover")).toBeChecked();
+    expect(screen.getByLabelText("Tick payment_initiation")).not.toBeChecked();
+    expect(screen.getByLabelText("Lab threshold")).toHaveValue("0.6");
+    await user.click(screen.getByTestId("console-prompt-own_booking"));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0].intentIds).toEqual(cfg.startingSelection);
+    expect(requests[0].threshold).toBe(cfg.threshold);
   });
 
   it("fully resets hidden draft, inheritance, history and late scoring from the external reset signal", async () => {
