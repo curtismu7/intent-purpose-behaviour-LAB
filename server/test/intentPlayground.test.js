@@ -86,16 +86,30 @@ test('a ticked Acting pattern controls the verdict even below a higher-scoring n
     { name: 'ordinary', acts: false, exemplars: ['alpha'], twins: [], patterns: [] },
     { name: 'classifier', acts: true, exemplars: ['beta'], twins: [], patterns: ['danger'] },
   ];
-  for (const text of ['alpha dangerous', 'danger']) {
+  for (const [text, ordinaryScore, expectedMargin] of [['alpha dangerous', 0.25, 0], ['danger', 0, 0]]) {
     const result = scorePlayground({ text, intentIds: ['ordinary', 'classifier'], customIntents: customs, mode: 'mock' });
     assert.equal(result.effectiveWinner, 'classifier');
     assert.equal(result.effectiveScore, 0);
+    assert.equal(result.effectiveRunnerUp, 'ordinary');
+    assert.equal(result.margin, expectedMargin);
     assert.match(result.summary, /would act \(pattern\): classifier 0\.0000/);
-    assert.equal(result.evidence.find((row) => row.id === 'ordinary').score, 0);
+    assert.equal(result.evidence.find((row) => row.id === 'ordinary').score, ordinaryScore);
     assert.equal(result.evidence.find((row) => row.id === 'classifier').score, 0);
     assert.deepEqual(result.evidence.find((row) => row.id === 'classifier').patterns, ['danger']);
     assert.equal(result.verdict, 'would act (pattern)');
   }
+});
+
+test('a similarity runner-up behind a scoring Acting pattern winner stays distinct', () => {
+  const customs = [
+    { name: 'ordinary', acts: false, exemplars: ['alpha'], twins: [], patterns: [] },
+    { name: 'classifier', acts: true, exemplars: ['alpha'], twins: [], patterns: ['danger'] },
+  ];
+  const result = scorePlayground({ text: 'alpha dangerous', intentIds: customs.map(({ name }) => name), customIntents: customs, mode: 'mock' });
+  assert.equal(result.effectiveWinner, 'classifier');
+  assert.equal(result.effectiveRunnerUp, 'ordinary');
+  assert.equal(result.effectiveScore, 0.25);
+  assert.equal(result.margin, 0);
 });
 
 test('Compare reports an Acting pattern winner even when the similarity winner is unchanged', async () => {

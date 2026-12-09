@@ -74,10 +74,10 @@ export function projectPlayground(input, customIntents, scoring, allCatalogue = 
   const rankedAll = [...available.values()].filter((intent) => Object.hasOwn(scores, intent.name)).map((intent) => ({ id: intent.name, score: round(scores[intent.name] || 0) })).sort((a, b) => b.score - a.score);
   const excluded = rankedAll.filter((row) => !ids.includes(row.id));
   const selectedScoreWinner = ranked[0] || null;
-  const selectedRunner = ranked[1] || null;
   // effectiveWinner names the intent that supplies the decision, not an
   // unrelated similarity winner when a lower-scoring pattern controls it.
   const selectedWinner = ranked.find((row) => row.id === matchedId) || selectedScoreWinner;
+  const selectedRunner = ranked.find((row) => row.id !== selectedWinner?.id) || null;
   const top = rankedAll[0] || null;
   const runner = rankedAll[1] || null;
   let verdict = 'no intent resolved';
@@ -94,7 +94,7 @@ export function projectPlayground(input, customIntents, scoring, allCatalogue = 
     effectiveWinner: selectedWinner?.id || null, effectiveScore: selectedWinner?.score ?? null,
     effectiveRunnerUp: selectedRunner?.id || null, effectiveRunnerUpScore: selectedRunner?.score ?? null,
     effectiveRunnerUpIsExcluded: !selectedRunner && rankedAll.some((row) => !ids.includes(row.id)),
-    catalogueWouldWin: Boolean(top && top.score > 0 && (!selectedWinner || top.id !== selectedWinner.id)), margin: selectedWinner ? round(selectedWinner.score - (selectedRunner?.score || 0)) : null, verdict, summary, evidence: ranked, excluded,
+    catalogueWouldWin: Boolean(top && top.score > 0 && (!selectedWinner || top.id !== selectedWinner.id)), margin: selectedWinner ? Math.max(0, round(selectedWinner.score - (selectedRunner?.score || 0))) : null, verdict, summary, evidence: ranked, excluded,
     context: { intents: Object.fromEntries(ranked.map((row) => [row.id, row.score])), intent_patterns: Object.fromEntries(ranked.map((row) => [row.id, row.patterns])) },
     source: scoring.source, recorded: scoring.source === 'recorded' ? RECORDED.recorded : undefined, model: scoring.model,
     explanation: scoring.explanation, simulated: true, labThreshold: 'Lab threshold only; built-in snapshot floor is 0.', noGatewayDecision: true,

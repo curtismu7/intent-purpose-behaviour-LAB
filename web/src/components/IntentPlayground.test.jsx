@@ -356,6 +356,24 @@ describe("PingAir intent playground", () => {
     expect(screen.queryByTestId("compare-results")).toBeNull();
   });
 
+  it("lists an excluded intent above the effective pattern winner, even below the top similarity score", async () => {
+    globalThis.fetch = vi.fn(async (url, init = {}) => {
+      if (url === "/api/intents/playground" && init.method !== "POST") return response({ ...cfg, catalogue: [...cfg.catalogue, { name: "excluded", acts: false, exemplars: ["exclude"], twins: [], patterns: [] }], startingSelection: ["ordinary", "classifier"] });
+      if (init.method === "POST") return response({
+        mode: "mock", text: "alpha dangerous", threshold: 0.6, effectiveWinner: "classifier", effectiveRunnerUp: { id: "ordinary" }, effectiveScore: 0,
+        winner: "ordinary", score: 0.25, runnerUp: "excluded", runnerUpScore: 0.2,
+        verdict: "would act (pattern)", summary: "would act (pattern): classifier 0.0000", margin: 0, patterns: ["danger"], excluded: [{ id: "excluded", score: 0.2 }],
+        evidence: [{ id: "ordinary", score: 0.25, acts: false, patterns: [] }, { id: "classifier", score: 0, acts: true, patterns: ["danger"] }],
+      });
+      return response({}, 404);
+    });
+    const user = userEvent.setup(); renderPage();
+    await user.click(await screen.findByTestId("console-prompt-own_booking"));
+    await user.click(await screen.findByRole("button", { name: "Show details" }));
+    const excluded = await screen.findByText("Intents that scored higher but were unticked (1)");
+    expect(within(excluded.parentElement).getByText("excluded")).toBeTruthy();
+  });
+
   it("renders all presets, four steps and API guide without token or network inventions", async () => {
     renderPage();
     expect(await screen.findByRole("heading", { name: "Which intents should this agent have?" })).toBeTruthy();

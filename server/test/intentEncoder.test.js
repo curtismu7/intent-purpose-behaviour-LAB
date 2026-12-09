@@ -114,6 +114,55 @@ test('concurrent warm-ups are deduplicated and score against one published snaps
   assert.deepEqual(requests, ['query', 'query', 'query', 'query']);
 });
 
+const definitions = (start, count) => Array.from({ length: count }, (_, i) => ({ name: `intent-${start + i}`, exemplars: [`example-${start + i}`] }));
+const vector = (text) => text === 'request' ? [1, 1] : [1, Number(text.split('-').at(-1)) % 2 === 0 ? 1 : -1];
+
+test('Real scoring refuses an over-capacity request without embedding', async () => {
+  let calls = 0;
+  const encoder = createEncoder({ env: { IPB_INTENT_ENCODER_URL: 'http://localhost:8771' }, fetchFn: async (_url, init) => {
+    calls += 1;
+    const input = JSON.parse(init.body).input;
+    return response({ model: 'same-model', data: input.map((text) => ({ embedding: vector(text) })) });
+  } });
+  await assert.rejects(() => encoder('request', definitions(0, 1001)), (error) => error.code === 'too_many_definitions');
+  assert.equal(calls, 0);
+});
+
+test('evicted and concurrently evicted required vectors are re-fetched before scoring', async () => {
+  let calls = 0;
+  const encoder = createEncoder({ env: { IPB_INTENT_ENCODER_URL: 'http://localhost:8771' }, fetchFn: async (_url, init) => {
+    calls += 1;
+    const input = JSON.parse(init.body).input;
+    return response({ model: 'same-model', data: input.map((text) => ({ embedding: vector(text) })) });
+  } });
+  await encoder('request', definitions(0, 1000));
+  await encoder('request', definitions(1000, 999));
+  const before = calls;
+  const complete = await encoder('request', definitions(0, 1000));
+  assert.equal(calls, before + 34); // 999 evicted definitions, in 32-item batches, plus the request
+  for (const [id, score] of Object.entries(complete.scores)) assert.ok(Math.abs(score - (Number(id.split('-').at(-1)) % 2 === 0 ? 1 : 0)) < 1e-12, `missing vector for ${id}: ${score}`);
+
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let requests = 0;
+  const racing = createEncoder({ env: { IPB_INTENT_ENCODER_URL: 'http://localhost:8771' }, fetchFn: async (_url, init) => {
+    requests += 1;
+    if (requests === 1) await gate;
+    const input = JSON.parse(init.body).input;
+    return response({ model: 'same-model', data: input.map((text) => ({ embedding: vector(text) })) });
+  } });
+  const first = racing('request', definitions(0, 1000));
+  await new Promise((resolve) => setImmediate(resolve));
+  const second = racing('request', definitions(1000, 1000));
+  release();
+  const [left, right] = await Promise.all([first, second]);
+  for (const result of [left, right]) {
+    assert.equal(Object.keys(result.scores).length, 1000);
+    for (const [id, score] of Object.entries(result.scores)) assert.ok(Math.abs(score - (Number(id.split('-').at(-1)) % 2 === 0 ? 1 : 0)) < 1e-12, `missing vector for ${id}: ${score}`);
+  }
+  assert.equal(requests >= 3, true);
+});
+
 test('a stalled response body is covered by the same request deadline', async () => {
   const encoder = createEncoder({ env: { IPB_INTENT_ENCODER_URL: 'http://localhost:8771' }, fetchFn: async (_url, init) => ({
     ok: true,

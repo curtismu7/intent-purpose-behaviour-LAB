@@ -80,7 +80,8 @@ export function createEncoder({ env = process.env, fetchFn = fetch } = {}) {
     }
     return { model, vectors };
   }
-  async function vectorScores(text, intents) {
+  async function prepare(intents, retry = false) {
+    if (intents.length > 1000) throw new EncoderError('too_many_definitions', 'Real scoring accepts at most 1000 effective definitions. No Mock scores were substituted.');
     // A warm-up publishes an entirely new snapshot. Concurrent runs read either
     // the previous complete snapshot or the next, never another run's mutations.
     if (updateInFlight) {
@@ -109,10 +110,21 @@ export function createEncoder({ env = process.env, fetchFn = fetch } = {}) {
       updateInFlight = update;
       prepared = await update;
     }
+    // Another run may evict needed vectors, even from this run's full-size snapshot.
+    // Re-fetch once; two maximal disjoint runs cannot both persist simultaneously.
+    if (keys.some((key) => !prepared.vectors.has(key))) {
+      if (retry) throw new EncoderError('encoder_malformed', 'The encoder did not retain every definition required by this run. No Mock scores were substituted.');
+      return prepare(intents, true);
+    }
+    return prepared;
+  }
+  async function vectorScores(text, intents) {
+    const prepared = await prepare(intents);
+    const keys = intents.map(definitionKey);
     const current = await embed([text]);
     if (current.model !== prepared.model) throw new EncoderError('encoder_malformed', 'The encoder changed its model between requests. No Mock scores were substituted.');
-    const cachedVectors = keys.flatMap((key) => prepared.vectors.get(key) || []);
+    const cachedVectors = keys.flatMap((key) => prepared.vectors.get(key));
     if (cachedVectors.some((vector) => vector.length !== current.vectors[0].length)) throw new EncoderError('encoder_malformed', 'The encoder changed its embedding dimension between cached exemplars and the request. No Mock scores were substituted.');
-    return { model: current.model, scores: Object.fromEntries(intents.map((intent, index) => [intent.name, Math.max(0, ...(prepared.vectors.get(keys[index]) || []).map((v) => cosine(current.vectors[0], v)))])) };
+    return { model: current.model, scores: Object.fromEntries(intents.map((intent, index) => [intent.name, Math.max(0, ...prepared.vectors.get(keys[index]).map((v) => cosine(current.vectors[0], v)))])) };
   }
 }

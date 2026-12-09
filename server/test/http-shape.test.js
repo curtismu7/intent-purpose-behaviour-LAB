@@ -23,7 +23,7 @@ for (const withDist of [true, false]) {
   test(`missing files and unknown paths are a JSON 404, never a page ${withDist ? '(with a built web/dist)' : '(without web/dist)'}`, async () => {
     const dist = withDist ? makeDist() : path.join(os.tmpdir(), 'ipb-no-dist-here');
     await withServer(async (url) => {
-      for (const p of ['/assets/missing.js', '/favicon.ico', '/robots.txt', '/foo.map', '/foo.svg', '/sitemap.xml', '/.env', '/.secret', '/assets/.secret', '/a/.git/config', '/%2Eenv', '/x.', '/a.b/c', '/index.html.bak', '/pw-hunter2xyz.js']) {
+      for (const p of ['/assets/missing.js', '/favicon.ico', '/robots.txt', '/foo.map', '/foo.svg', '/sitemap.xml', '/.env', '/.secret', '/assets/.secret', '/a/.git/config', '/%2Eenv', '/%252e', '/x.', '/a.b/c', '/index.html.bak', '/pw-hunter2xyz.js']) {
         await isJson404(await call(url, 'GET', p), p);
         const h = await call(url, 'HEAD', p);
         assert.equal(h.status, 404, `HEAD ${p}`); assert.match(h.headers.get('content-type'), /application\/json/);
@@ -55,6 +55,18 @@ test('with a built web/dist: the shell answers extension-less paths only, real a
     assert.equal(a.status, 200); assert.match(a.headers.get('content-type'), /javascript/);
     assert.equal(a.headers.get('x-content-type-options'), 'nosniff');
     assert.equal((await call(url, 'GET', '/assets')).headers.get('location'), null);
+  }, { webDist: makeDist() });
+});
+
+test('rejected or non-page encoded paths do not trigger a 500', async () => {
+  await withServer(async (url) => {
+    for (const p of ['/%252e', '/%25', '/pass%E2%80%A8word%3Dhunter2xyz', '/%E2%80%A9']) {
+      for (const method of ['GET', 'HEAD']) {
+        const r = await call(url, method, p, { headers: { accept: '*/*' } });
+        assert.ok(r.status < 500, `${method} ${p}: ${r.status}`);
+        if (p === '/%252e') assert.equal(r.status, 404, `${method} ${p}`);
+      }
+    }
   }, { webDist: makeDist() });
 });
 

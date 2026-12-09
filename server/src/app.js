@@ -58,7 +58,7 @@ export const ROUTES = {
 const METHODS = buildMethodTable(ROUTES);
 // A fixed-code answer: nothing the visitor sent is ever put in the code or the body.
 const fail = (res, status, code, headers = {}) => res.set(headers).status(status).json({ error: code });
-const decoded = (p) => { try { return decodeURIComponent(p); } catch { return null; } };
+const decoded = (p) => { try { const value = decodeURIComponent(p); return /[\u2028\u2029]/.test(value) ? null : value; } catch { return null; } };
 
 // Rule 27: one stdout line per policy-point decision. `runLog` takes a line (tests pass a silent one).
 const writeStdout = (line) => { process.stdout.write(`${line}\n`); };
@@ -344,7 +344,8 @@ export function createApp({ health = createHealth(), configFile = CONFIG, worksp
     app.use((req, res, next) => {
       const accept = req.get('accept');
       const wantsHtml = accept === undefined || accept.includes('text/html') || accept.includes('*/*');
-      if ((req.method === 'GET' || req.method === 'HEAD') && wantsHtml && isPageAddress(req.path) && !decoded(req.path).includes('.')) return res.sendFile(path.join(webDist, 'index.html'));
+      const decodedPath = decoded(req.path);
+      if (decodedPath !== null && (req.method === 'GET' || req.method === 'HEAD') && wantsHtml && isPageAddress(req.path) && !decodedPath.includes('.')) return res.sendFile(path.join(webDist, 'index.html'));
       return next();
     });
   }

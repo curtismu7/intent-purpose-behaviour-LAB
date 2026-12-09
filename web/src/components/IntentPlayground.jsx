@@ -25,7 +25,7 @@ const INTRO = {
 
 function ScoreEvidence({ result }) {
   if (!result) return null;
-  const higherUnticked = result.excluded.filter((row) => !result.evidence[0] || row.score > result.evidence[0].score);
+  const higherUnticked = result.excluded.filter((row) => !result.effectiveWinner || row.score > result.effectiveScore);
   return <section className="intent-evidence panel" aria-label="Intent scoring evidence">
     <h2>Intent result</h2>
     <p className="intent-verdict" data-verdict={result.verdict}><strong>{result.verdict}</strong>{result.effectiveWinner && <> · <code data-testid="effective-winner">{result.effectiveWinner}</code> {result.effectiveScore.toFixed(4)}</>}</p>
