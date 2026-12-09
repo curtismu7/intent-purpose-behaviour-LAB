@@ -124,7 +124,7 @@ Playground **Real** sends only the request and catalogue exemplars to the config
 npm test    # server (node --test), web (vitest, drives the UI against the real server), scripts
 ```
 
-On Node 26: 1418 tests pass, with one canonical-only web test skipped (255 server, 1136 web and 27 script tests). The server tests include the shared masker's corpora (`server/test/corpus/`, copied from shared-masker 9bc664a): 3416 plain and 338 structured leak probes and 1926 ordinary strings, run through the adapter, and 598 of the probes typed into every place of every endpoint over HTTP.
+On Node 26: 1429 tests pass, with one canonical-only web test skipped (265 server, 1137 web and 27 script tests). The server tests include the shared masker's corpora (`server/test/corpus/`, copied from shared-masker 9bc664a): 3416 plain and 338 structured leak probes and 1926 ordinary strings, run through the adapter, and 598 of the probes typed into every place of every endpoint over HTTP.
 
 The shared CSS checker reports three file-level groups in the byte-pinned `agent-run/agent-run.css`, `agent-run/console.css` and `evidence/evidence.css`: colour literals/fallbacks, system-theme media queries and `!important`. They are retained deliberately: these are vendored sources, not lab-owned styling. The source hashes and their pin tests pass, and the production proxy-asset transform checks the exact JSX hashes before changing only the three known brand URLs.
 

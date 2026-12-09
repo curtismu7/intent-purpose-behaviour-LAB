@@ -83,6 +83,18 @@ describe("PingAir intent playground", () => {
     expect(screen.getByLabelText("Tick bulk_cancellation")).toBeTruthy();
   });
 
+  it("adds bulk_cancellation to an overriding agent's effective selection", async () => {
+    const user = userEvent.setup(); renderPage();
+    await user.click(await screen.findByLabelText("use its own intent selection"));
+    await user.click(screen.getByRole("button", { name: "Select no agent intents" }));
+    await user.click(screen.getByRole("button", { name: "Add bulk_cancellation" }));
+    expect((await screen.findByRole("dialog", { name: "bulk_cancellation added" })).textContent).toContain("agent selection");
+    expect(screen.getByLabelText("Agent bulk_cancellation").checked).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Score the cancellation" }));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0]).toMatchObject({ useOwnIntentSelection: true, agentIntentIds: ["bulk_cancellation"], applicationIntentIds: ["self_service", "account_takeover", "bulk_cancellation"] });
+  });
+
   it("unticking self_service sends only the remaining selection and reports its look-alike separately", async () => {
     const user = userEvent.setup(); renderPage(); await sendPreset(user, "password_reset");
     fireEvent.click(screen.getByLabelText("Tick self_service"));

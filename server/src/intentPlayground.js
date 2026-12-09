@@ -53,10 +53,15 @@ export function projectPlayground(input, customIntents, scoring, allCatalogue = 
   if (input.allCatalogue === true) throw new InputError('bad_request', 'catalogue comparison is only available from Compare');
   const ids = allCatalogue ? [...available.keys()] : selectedIds(input.intentIds, available);
   const selected = ids.map((id) => available.get(id));
-  const mockScan = scoring.source === 'word-overlap' ? similarityScan({ tool: 'request.text', description: input.text, args: {} }, [...available.values()]) : null;
-  const scores = scoring.scores || mockScan.scores;
+  // The similarity engine caches lexicons by name. Build fresh exemplar-only definitions so a
+  // replaced intent or another workspace's same-named intent cannot reuse the wrong lexicon.
+  const mockScan = scoring.source === 'word-overlap' ? similarityScan({ tool: 'request.text', description: input.text, args: {} }, [...available.values()].map((intent) => ({ ...intent, name: JSON.stringify([intent.name, intent.exemplars]) }))) : null;
+  const scores = scoring.scores || Object.fromEntries([...available.values()].map((intent) => [intent.name, mockScan.scores[JSON.stringify([intent.name, intent.exemplars])]]));
   const matching = patternScan({ tool: 'request.text', description: input.text, args: {} }, [...available.values()]);
-  const ranked = selected.map((intent) => ({ id: intent.name, acts: intent.acts, score: round(scores[intent.name] || 0), patterns: matching.matched.filter((m) => m.intent === intent.name).map((m) => m.pattern), above: (scores[intent.name] || 0) >= input.threshold })).sort((a, b) => b.score - a.score);
+  const patternsById = Object.groupBy(matching.matched, (hit) => hit.intent);
+  const matchedActing = selected.filter((intent) => intent.acts && patternsById[intent.name]?.length);
+  const matchedId = matchedActing[0]?.name;
+  const ranked = selected.map((intent) => ({ id: intent.name, acts: intent.acts, score: round(scores[intent.name] || 0), patterns: (patternsById[intent.name] || []).map((m) => m.pattern), above: (scores[intent.name] || 0) >= input.threshold })).sort((a, b) => b.score - a.score);
   // A scoped Real run has no scores for intents outside its effective selection; zero is absence, not evidence.
   const rankedAll = [...available.values()].filter((intent) => Object.hasOwn(scores, intent.name)).map((intent) => ({ id: intent.name, score: round(scores[intent.name] || 0) })).sort((a, b) => b.score - a.score);
   const excluded = rankedAll.filter((row) => !ids.includes(row.id));
@@ -65,7 +70,7 @@ export function projectPlayground(input, customIntents, scoring, allCatalogue = 
   const top = rankedAll[0] || null;
   const runner = rankedAll[1] || null;
   let verdict = 'no intent resolved';
-  if (selectedWinner?.patterns.length > 0 && selectedWinner.acts) verdict = 'would act (pattern)';
+  if (matchedId) verdict = 'would act (pattern)';
   else if (selectedWinner?.acts && selectedWinner.above) verdict = 'a policy on this intent would act';
   else if (selectedWinner && !selectedWinner.acts && selectedWinner.above) verdict = 'ordinary work';
   else if (selectedWinner) verdict = 'no intent';

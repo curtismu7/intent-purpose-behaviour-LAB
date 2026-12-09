@@ -159,8 +159,11 @@ export default function IntentPlayground({ active = true, onBack, onReset, modeN
     const nextConfig = { ...config, catalogue: [...config.catalogue.filter((row) => row.name !== config.bulkCancellation.name), config.bulkCancellation] };
     setConfig(nextConfig);
     state.current = { ...state.current, config: nextConfig };
-    const next = [...new Set([...ticked, "bulk_cancellation"])]; setTicked(next); state.current = { ...state.current, ticked: next };
-    setNotice("bulk_cancellation added to the existing workspace custom-intent path and ticked in the application selection. Score the cancellation to see the change.");
+    const next = [...new Set([...ticked, "bulk_cancellation"])];
+    const nextOwnIds = own ? [...new Set([...(ownIds ?? ticked), "bulk_cancellation"])] : ownIds;
+    setTicked(next); setOwnIds(nextOwnIds);
+    state.current = { ...state.current, ticked: next, ownIds: nextOwnIds };
+    setNotice(`bulk_cancellation added to the existing workspace custom-intent path and ticked in the ${own ? "agent" : "application"} selection. Score the cancellation to see the change.`);
   };
   const reset = useCallback(async () => {
     generation.current += 1; busyRef.current = false;

@@ -2,6 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { encoderConfig, cosine, createEncoder } from '../src/intentEncoder.js';
 
+for (const url of [
+  'http://encoder:8081', 'http://encoder:8080/path', 'http://encoder:8080?other=query',
+  'http://user@encoder:8080', 'https://encoder:8080', 'http://foo.encoder:8080', 'http://encoder.invalid:8080',
+]) test(`only the exact bundled encoder origin is accepted: ${url}`, () => {
+  assert.equal(encoderConfig({ IPB_INTENT_ENCODER_URL: url }).configured, false);
+});
+
 for (const input of [
   {},
   { IPB_INTENT_ENCODER_URL: 'http://example.com' },

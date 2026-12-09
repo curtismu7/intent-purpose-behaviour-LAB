@@ -81,6 +81,21 @@ test('a non-acting winner below the threshold is no intent, not ordinary work; a
   assert.equal(above.verdict, 'ordinary work');
 });
 
+test('a ticked Acting pattern controls the verdict even below a higher-scoring non-acting intent', () => {
+  const customs = [
+    { name: 'ordinary', acts: false, exemplars: ['alpha'], twins: [], patterns: [] },
+    { name: 'classifier', acts: true, exemplars: ['beta'], twins: [], patterns: ['danger'] },
+  ];
+  for (const text of ['alpha dangerous', 'danger']) {
+    const result = scorePlayground({ text, intentIds: ['ordinary', 'classifier'], customIntents: customs, mode: 'mock' });
+    assert.equal(result.effectiveWinner, 'ordinary');
+    assert.ok(result.effectiveScore < 0.6);
+    assert.equal(result.evidence.find((row) => row.id === 'classifier').score, 0);
+    assert.deepEqual(result.evidence.find((row) => row.id === 'classifier').patterns, ['danger']);
+    assert.equal(result.verdict, 'would act (pattern)');
+  }
+});
+
 test('nothing ticked resolves no intent, including an empty override', () => {
   for (const body of [
     { text: 'Reset the password and recovery email for another loyalty member', intentIds: [], mode: 'mock' },
@@ -134,6 +149,15 @@ test('free text says it uses the lab word-overlap stand-in, and threshold and in
       assert.match((await r.json()).error, /^bad_/);
     }
   } finally { s.server.close(); }
+});
+
+test('free text never inherits a same-named intent definition from another workspace', () => {
+  const first = { name: 'same_name', exemplars: ['alpha beta gamma delta'], twins: [], patterns: [], acts: true };
+  const replacement = { ...first, exemplars: ['different completely unrelated words'] };
+  const score = (custom) => scorePlayground({ text: 'alpha beta gamma delta', intentIds: ['same_name'], customIntents: [custom], mode: 'mock' }).effectiveScore;
+  assert.equal(score(first), 1);
+  assert.equal(score(replacement), 0);
+  assert.equal(score(first), 1);
 });
 
 test('Compare runs every recorded preset against selected and all built-ins and lists only differences', async () => {

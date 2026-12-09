@@ -28,6 +28,30 @@ test('the configured encoder origin is temporary, exact, and safe across overlap
   await assert.rejects(fetch('http://encoder:8080/v1/embeddings'), /network blocked/);
 });
 
+test('the exact named bundled encoder survives the fetch socket, while arbitrary remote hosts stay blocked', async (t) => {
+  const server = http.createServer((_req, res) => res.end('{}'));
+  server.listen(8080, '127.0.0.1');
+  try { await once(server, 'listening'); }
+  catch (error) { server.close(); t.skip(`loopback port 8080 unavailable (${error.code}); Docker's encoder check covers this exact port`); return; }
+  t.after(() => server.close());
+  // Docker supplies this name on its private network; host-only tests supply the
+  // equivalent lookup without changing /etc/hosts or contacting a name server.
+  const realLookup = dns.lookup;
+  t.mock.method(dns, 'lookup', (host, ...rest) => realLookup.call(dns, host === 'encoder' ? '127.0.0.1' : host, ...rest));
+  const g = installNetguard();
+  t.after(() => g.restore());
+  await assert.rejects(fetch('http://encoder:8080/v1/embeddings'), /network blocked/);
+  const reply = await withLocalEncoderOrigin('http://encoder:8080', () => fetch('http://encoder:8080/v1/embeddings'));
+  assert.equal(await reply.text(), '{}');
+  await withLocalEncoderOrigin('http://encoder:8080', async () => {
+    await assert.rejects(fetch('http://192.0.2.1:8080/v1/embeddings'), /network blocked/);
+    await assert.rejects(fetch('http://encoder.invalid:8080/v1/embeddings'), /network blocked/);
+    await assert.rejects(fetch('http://foo.encoder:8080/v1/embeddings'), /network blocked/);
+    await assert.rejects(fetch('http://encoder:8771/v1/embeddings'), (error) => /network blocked/.test(error.cause?.message || error.message));
+  });
+  await assert.rejects(fetch('http://encoder:8080/v1/embeddings'), /network blocked/);
+});
+
 test('self-test: every route out is refused and recorded, none reaches the network', async () => {
   const r = await netguardSelfTest();
   assert.equal(r.ok, true, r.detail);
