@@ -13,6 +13,10 @@ export function capture() {
 export const PLACES = (p, q) => {
   const ev = (call, extra = {}) => ({ method: 'POST', path: '/api/evaluate', body: { mode: 'live', call, ...extra } });
   return {
+    'playground text': { method: 'POST', path: '/api/intents/playground', body: { mode: 'mock', text: p, intentIds: ['self_service'] } },
+    'playground intent id': { method: 'POST', path: '/api/intents/playground', body: { mode: 'mock', text: 'demo', intentIds: [p] } },
+    'playground selection call.description': { method: 'POST', path: '/api/intents/selection', body: { call: { tool: 'x.y', description: p, args: {} }, applicationIntentIds: ['self_service'], useOwnIntentSelection: false } },
+    'playground compare intent id': { method: 'POST', path: '/api/intents/playground/compare', body: { mode: 'mock', intentIds: [p] } },
     'evaluate call.description': ev({ tool: 'x.y', description: p, args: {} }),
     'evaluate args.payee': ev({ tool: 'x.y', args: { payee: p } }),
     'evaluate args.record': ev({ tool: 'x.y', args: { record: p } }),

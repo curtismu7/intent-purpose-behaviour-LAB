@@ -1,4 +1,6 @@
 import "@testing-library/jest-dom/vitest";
+// Unit tests verify the production transform directly. Browser tests exercise
+// its emitted asset URLs through the real lab proxy; jsdom does not run Vite.
 
 // React Flow measures the DOM; jsdom has no layout, so give it the few browser APIs it reads.
 class RO { observe() {} unobserve() {} disconnect() {} }

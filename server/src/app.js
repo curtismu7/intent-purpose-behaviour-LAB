@@ -25,12 +25,15 @@ import { IDJAG_SCENARIOS, OBO_SCENARIOS, runIdJag, runObo } from './oauth.js';
 import { MOCK_TABLE } from './mockTable.js';
 import { createWorkspaces, workspaceFrom } from './workspaces.js';
 import { formatTraceparent, newTrace } from './trace.js';
-import { maskDeep, maskFlow } from './mask.js';
+import { maskDeep, maskFlow, maskPlayground } from './mask.js';
 import { buildMethodTable, charsetProblem, isPageAddress, methodNotAllowed } from './shared/hygiene.js';
 import { shelfInfo } from './shelfLink.js';
 import { aiGuardConfig, sendToAiGuard } from './aiguardProbe.js';
 import { aiGuardFailure, aiGuardTrace, evaluateTrace } from './gatewayExchanges.js';
 import { catalogue, simulate, cleanIntentBody, checkPattern, CUSTOM_INTENT_TEMPLATE } from './intentCatalogue.js';
+import { simulateSelection } from './intentSelection.js';
+import { encoderConfig, createEncoder } from './intentEncoder.js';
+import { PRESETS, STARTING_SELECTION, BULK_CANCELLATION, runPlayground, comparePlayground } from './intentPlayground.js';
 import { loadConsoleIntents, consoleConfigured } from './consoleSource.js';
 import { RunObsError } from './runObservability.js';
 import { RUN_ID_RE, createDecisionLog, evaluateEvents, oboEvents, recordOf, recordRun } from './runRecord.js';
@@ -49,6 +52,7 @@ export const ROUTES = {
   '/api/mode': ['POST'],
   '/api/evaluate': ['POST'], '/api/obo': ['POST'], '/api/idjag': ['POST'], '/api/reset': ['POST'],
   '/api/intents': ['GET', 'POST'], '/api/intents/check-pattern': ['POST'], '/api/intents/template': ['GET'],
+  '/api/intents/selection': ['POST'], '/api/intents/playground': ['GET', 'POST'], '/api/intents/playground/compare': ['POST'],
   '/api/customer-intent': ['GET', 'PUT', 'DELETE'],
 };
 const METHODS = buildMethodTable(ROUTES);
@@ -59,8 +63,10 @@ const decoded = (p) => { try { return decodeURIComponent(p); } catch { return nu
 // Rule 27: one stdout line per policy-point decision. `runLog` takes a line (tests pass a silent one).
 const writeStdout = (line) => { process.stdout.write(`${line}\n`); };
 
-export function createApp({ health = createHealth(), configFile = CONFIG, workspaces = createWorkspaces(), table = MOCK_TABLE, webDist = WEB_DIST, runLog = writeStdout } = {}) {
+export function createApp({ health = createHealth(), configFile = CONFIG, workspaces = createWorkspaces(), table = MOCK_TABLE, webDist = WEB_DIST, runLog = writeStdout, env = process.env, encoder = null } = {}) {
   const emit = createDecisionLog(runLog);
+  const playgroundEncoder = encoder || createEncoder({ env });
+  const score = ({ body, ws, allCatalogue = false }) => runPlayground({ body, customIntents: workspaces.intents(ws), encoder: playgroundEncoder, env, allCatalogue, realtime: true });
   const app = express();
   app.disable('x-powered-by');
   // 1. The response mask: everything that leaves through res.json (hops, echo, errors, state, story) is passed through maskDeep, strings and object keys, the
@@ -227,6 +233,37 @@ export function createApp({ health = createHealth(), configFile = CONFIG, worksp
       if (e?.name === 'TimeoutError' || /timeout/i.test(String(e?.message))) return res.status(504).json({ error: 'gateway_timeout', message: 'the gateway did not answer in time', ...(e.sent ? { trace: aiGuardFailure({ cfg, sent: e.sent, error: 'the gateway did not answer in time' }) } : {}) });
       return next(e);
     }
+  });
+
+  // PingAir intent playground: this mode is deliberately separate from the older Mock/Live engine.
+  // This origin is the only new Real host; the catalogue's local-console privileges are never used here.
+  api.get('/intents/playground', workspace, (req, res) => {
+    noStore(res);
+    const cfg = encoderConfig(env);
+    return res.json({ presets: PRESETS, startingSelection: STARTING_SELECTION, bulkCancellation: BULK_CANCELLATION, threshold: 0.6, realAvailable: cfg.configured, realReason: cfg.reason, simulated: true, catalogue: catalogue(workspaces.intents(req.ws)).intents.map((row) => row.effective) });
+  });
+  const playgroundHandler = (compare = false) => async (req, res, next) => {
+    noStore(res);
+    try {
+      const body = req.body;
+      if (body === null || typeof body !== 'object' || Array.isArray(body)) return res.status(400).json({ error: 'bad_request' });
+      const out = compare
+        ? await comparePlayground({ body, customIntents: workspaces.intents(req.ws), encoder: playgroundEncoder, env })
+        : await score({ body, ws: req.ws });
+      res.locals.preMasked = true;
+      return res.json(maskPlayground(out));
+    } catch (e) {
+      if (e instanceof InputError) return res.status(400).json({ error: e.code, detail: e.message });
+      if (e.status && e.code) return res.status(e.status).json({ error: e.code, message: e.message });
+      return next(e);
+    }
+  };
+  api.post('/intents/playground', workspace, playgroundHandler());
+  api.post('/intents/playground/compare', workspace, playgroundHandler(true));
+  api.post('/intents/selection', workspace, async (req, res) => {
+    noStore(res);
+    try { return res.json(simulateSelection({ body: req.body, customIntents: workspaces.intents(req.ws) })); }
+    catch (e) { if (e instanceof InputError) return res.status(400).json({ error: e.code, detail: e.message }); throw e; }
   });
 
   // ---- Intent Catalogue and Customer Intent (tabs 7 and 8) ----

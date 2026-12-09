@@ -25,5 +25,8 @@
   },
   "devDependencies": {
     "ajv": "^8.20.0"
+  },
+  "dependencies": {
+    "ws": "^8.23.0"
   }
 }

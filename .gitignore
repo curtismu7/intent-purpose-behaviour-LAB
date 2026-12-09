@@ -8,3 +8,4 @@ coverage/
 .data/
 customer.config.json
 proxy-ca/
+encoder-models/

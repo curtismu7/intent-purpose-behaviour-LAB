@@ -14,7 +14,7 @@ beforeAll(async () => {
   globalThis.fetch = (u, init = {}) => realFetch(typeof u === "string" && u.startsWith("/") ? `${base}${u}` : u, { ...init, headers: { origin: base, ...(init.headers || {}) } });
 });
 afterAll(async () => { globalThis.fetch = realFetch; await new Promise((r) => server.close(r)); });
-beforeEach(() => { cleanup(); window.location.hash = ""; });
+beforeEach(() => { cleanup(); window.location.hash = "#signals"; });
 
 const T = { timeout: 15000 };
 const mark = (status, label, extra = {}) => ({ status, label, note: "", updatedAt: "2026-11-15", source: "shipped", ...extra });

@@ -1,11 +1,12 @@
-# OrbStack:  HOST_PORT=7100 docker compose up --build -d   ->  http://127.0.0.1:7100
-# The server binds 0.0.0.0 INSIDE the container (IPBLAB_BIND is the opt-in), but the port is published on loopback only.
-# Do not change the 127.0.0.1 below. HOST_PORT must stay in 7100-7149. IPB_LAB_MODE=live opens the page in Live mode (still loopback, no outbound).
+# OrbStack: HOST_PORT=7100 docker compose up --build -d -> the lab on the Demo Shelf.
+# Start launches the one-shot verified model fetch and encoder as well; the lab never waits for either.
+# The lab only publishes a loopback UI port. The encoder has no published port.
 name: intent-purpose-behaviour-lab
 
 services:
   intent-purpose-behaviour-lab:
     build: .
+    restart: unless-stopped
     ports:
       - "127.0.0.1:${HOST_PORT:-7100}:7100"
     environment:
@@ -13,9 +14,9 @@ services:
       PORT: "7100"
       IPBLAB_BIND: 0.0.0.0
       IPB_LAB_MODE: ${IPB_LAB_MODE:-mock}
+      IPB_INTENT_ENCODER_URL: ${IPB_INTENT_ENCODER_URL:-http://encoder:8080}
       LAB_ALLOWED_HOSTS: ${LAB_ALLOWED_HOSTS:-intent-purpose-behaviour-lab.local.ping-devops.com}
-    # Real mode's settings: this lab's own .env beside this compose file first (rule, 2026-11-09);
-    # the shared settings file is the fallback for keys this lab's .env does not set.
+    # Optional local settings, including the Real catalogue and playground encoder.
     env_file:
       - path: .env
         required: false
@@ -31,3 +32,55 @@ services:
       start_interval: 2s
       timeout: 5s
       retries: 3
+
+  # One-shot, no restart loop. A failed fetch does not stop or restart the lab.
+  encoder-model:
+    image: ghcr.io/ggml-org/llama.cpp:server@sha256:fd349ea1bebb5b2eb1e31987260d955261d6c9f2d72bf7768d7922e76f0dcb1a
+    entrypoint: ["/bin/sh", "/scripts/encoder-model.sh"]
+    user: "1000:1000"
+    volumes:
+      - ${INTENT_MODEL_DIR:-./encoder-models}:/models
+      - ./scripts/encoder-model.sh:/scripts/encoder-model.sh:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  encoder:
+    image: ghcr.io/ggml-org/llama.cpp:server@sha256:fd349ea1bebb5b2eb1e31987260d955261d6c9f2d72bf7768d7922e76f0dcb1a
+    restart: unless-stopped
+    user: "1000:1000"
+    command:
+      - --embedding
+      - --pooling
+      - mean
+      - -c
+      - "8192"
+      - -b
+      - "2048"
+      - -ub
+      - "2048"
+      - --parallel
+      - "1"
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - -m
+      - /models/nomic-embed-text-v1.5.Q8_0.gguf
+    depends_on:
+      # The encoder waits for the model; the independent lab above does not.
+      encoder-model:
+        condition: service_completed_successfully
+    volumes:
+      - ${INTENT_MODEL_DIR:-./encoder-models}:/models:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      # llama.cpp returns 503 while loading; the image supplies curl.
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8080/health"]
+      interval: 5s
+      start_period: 120s
+      start_interval: 2s
+      timeout: 5s
+      retries: 12

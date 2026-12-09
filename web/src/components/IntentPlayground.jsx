@@ -1,0 +1,207 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import ConsoleViews, { nextConsoleStep } from "../agent-run/ConsoleViews.jsx";
+import AgentColumn from "../agent-run/AgentColumn.jsx";
+import EvidenceColumn from "../agent-run/EvidenceColumn.jsx";
+import useRevealedHops from "../agent-run/useRevealedHops.js";
+import { nowOf } from "../agent-run/nowLine.js";
+import { Json } from "./JsonPane.jsx";
+import { getJson, postJson, putJson } from "../api";
+import ModeModal from "../mode-modal/ModeModal.jsx";
+
+const INTRO = {
+  title: "Which intents should this agent have?",
+  summary: "Play with PingAir passenger-service requests. Compare the selected intents with the whole catalogue and see what a policy would read. This lab does not ask a gateway to decide.",
+  steps: [
+    { label: "You ask", text: "Pick a PingAir preset to fill Chat and send at once, or type a request and press Send." },
+    { label: "You select", text: "Tick the intents the agent should have. Change the lab threshold or inherit the application's selection instead." },
+    { label: "The lab compares", text: "Mock replays recorded cosine scores; Real asks your local encoder. Free text uses the labelled word-overlap stand-in only in Mock." },
+    { label: "You inspect", text: "Show details keeps this agent and run. Activity and Compare reveal the recorded Request, Response and differences." },
+  ],
+  apis: [
+    { term: "Score a request", description: "Scores the request against the selected intents and returns evidence, not a gateway decision.", example: "POST /api/intents/playground" },
+    { term: "Compare selections", description: "Runs every PingAir preset against the current selection and all 25 built-in intents.", example: "POST /api/intents/playground/compare" },
+  ],
+};
+
+function ScoreEvidence({ result }) {
+  if (!result) return null;
+  const higherUnticked = result.excluded.filter((row) => !result.evidence[0] || row.score > result.evidence[0].score);
+  return <section className="intent-evidence panel" aria-label="Intent scoring evidence">
+    <h2>Intent result</h2>
+    <p className="intent-verdict" data-verdict={result.verdict}><strong>{result.verdict}</strong>{result.effectiveWinner && <> · <code data-testid="effective-winner">{result.effectiveWinner}</code> {result.effectiveScore.toFixed(4)}</>}</p>
+    <p className="muted">Winner across the whole catalogue: <code>{result.winner || "none"}</code> {result.score == null ? "none" : result.score.toFixed(4)}; next <code>{result.runnerUp || "none"}</code> {result.runnerUpScore == null ? "none" : result.runnerUpScore.toFixed(4)}. Verdict and margin use only ticked intents.</p>
+    <p className="muted">{result.summary}</p>
+    <p className="muted">{result.explanation} {result.recorded && `Recorded ${result.recorded}.`} {result.model && `Model: ${result.model}.`} {result.labThreshold}</p>
+    <div className="intent-table-scroll"><table className="tbl"><caption>Every ticked intent, with the lab threshold and policy context names</caption><thead><tr><th>Intent</th><th>Score / threshold</th><th>Pattern hits</th><th>Policy fields</th></tr></thead><tbody>
+      {result.evidence.map((row) => <tr key={row.id}><th scope="row"><code>{row.id}</code><br /><span className="muted">{row.acts ? "Acting" : "Non-acting"}</span></th><td>{row.score.toFixed(4)}<br /><span className="muted">{row.above ? "at or above" : "below"} {result.threshold.toFixed(2)}</span></td><td>{row.patterns.length ? row.patterns.map((pattern) => <code key={pattern}>{pattern}</code>) : "none"}</td><td><code>context.intents.{row.id}</code><br /><code>context.intent_patterns.{row.id}</code></td></tr>)}
+    </tbody></table></div>
+    <details><summary>Intents that scored higher but were unticked ({higherUnticked.length})</summary><ul className="plain">{higherUnticked.map((row) => <li key={row.id}><code>{row.id}</code> {row.score.toFixed(4)}</li>)}</ul></details>
+    <p className="muted">Effective selection margin: {result.margin?.toFixed(4) ?? "none"}. {result.catalogueWouldWin ? "The whole catalogue would resolve an intent, or choose a different winner." : result.effectiveWinner ? "The selected winner is also the whole-catalogue winner." : "Neither selection resolves an intent."}</p>
+  </section>;
+}
+
+function Compare({ body, disabled }) {
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const compare = async () => {
+    if (busy || disabled) return;
+    setBusy(true); setError(null);
+    try {
+      const answer = await postJson("/api/intents/playground/compare", body);
+      if (answer.ok) setResult(answer.body);
+      else setError(answer.body.message || answer.body.detail || answer.body.error || "Compare failed.");
+    } catch { setError("Compare could not reach this lab. Your draft and run are unchanged."); }
+    finally { setBusy(false); }
+  };
+  return <section className="intent-compare panel" aria-label="Compare the current selection with all 25 intents">
+    <h2>Compare selections</h2>
+    <button type="button" className="btn btn--primary" onClick={compare} aria-disabled={disabled || busy}>{busy ? "Comparing…" : "Compare"}</button>
+    <span className="muted"> Every preset against the current selection and all 25 built-ins. No tenant or gateway call.</span>
+    {error && <p role="alert" className="app-error">{error}</p>}
+    {result && <div data-testid="compare-results"><p>{result.differences.length} preset result(s) differ.</p><div className="intent-table-scroll"><table className="tbl"><thead><tr><th>Preset</th><th>Selected intents</th><th>Whole catalogue</th></tr></thead><tbody>{result.rows.map((row) => <tr key={row.id} data-differs={row.differs}><th scope="row">{row.text}</th><td>{row.selected.verdict}<br /><code>{row.selected.effectiveWinner || "none"}</code></td><td>{row.catalogue.verdict}<br /><code>{row.catalogue.effectiveWinner || "none"}</code></td></tr>)}</tbody></table></div></div>}
+  </section>;
+}
+
+function SelectionList({ title, ids, intents, onChange, agent = false, disabled }) {
+  return <fieldset className="intent-selection" disabled={disabled}><legend>{title} ({ids.length})</legend><div className="intent-list">{intents.map((intent) => <label className="inline" key={intent.name}><input type="checkbox" aria-label={`${agent ? "Agent " : "Tick "}${intent.name}`} checked={ids.includes(intent.name)} onChange={() => onChange(ids.includes(intent.name) ? ids.filter((id) => id !== intent.name) : [...ids, intent.name])} /><code>{intent.name}</code><span className="muted">{intent.acts ? "Acting" : "non-acting"}</span></label>)}</div></fieldset>;
+}
+
+export default function IntentPlayground({ active = true, onBack, onReset, modeNoticeSeen = false }) {
+  const [config, setConfig] = useState(null);
+  const [draft, setDraft] = useState("");
+  const [mode, setMode] = useState("mock");
+  const [ticked, setTicked] = useState([]);
+  const [threshold, setThreshold] = useState(.6);
+  const [inherit, setInherit] = useState(false);
+  const [own, setOwn] = useState(false);
+  const [ownIds, setOwnIds] = useState(null);
+  const [history, setHistory] = useState([]);
+  const [run, setRun] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const [notice, setNotice] = useState(null);
+  const [resetN, setResetN] = useState(0);
+  const [loadError, setLoadError] = useState(null);
+  const generation = useRef(0);
+  const busyRef = useRef(false);
+  const state = useRef(null);
+  const runRef = useRef(null);
+  const current = { config, ticked, threshold, inherit, own, ownIds, mode };
+  state.current = current;
+  runRef.current = run;
+
+  const load = useCallback(async () => {
+    try {
+      const cfg = await getJson("/api/intents/playground");
+      setConfig(cfg); setTicked(cfg.startingSelection); setThreshold(cfg.threshold); setLoadError(null);
+    } catch (e) { setLoadError(e.message); }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  const live = useRevealedHops({ hops: run?.result?.hops || [], runKey: run?.key || "" });
+  const submit = useCallback(async (text, override = null) => {
+    // Rescore receives the just-edited control as an override: do not build the body from the previous render.
+    const snapshot = { ...state.current, ...(override || {}) };
+    if (busyRef.current || !String(text).trim() || !snapshot.config) return false;
+    const id = ++generation.current;
+    const { config: currentConfig, ticked: application, threshold: at, inherit: inherited, own: ownSelection, ownIds: agent, mode: scoringMode } = snapshot;
+    const selection = inherited || ownSelection
+      ? { applicationIntentIds: application, agentIntentIds: ownSelection ? agent ?? application : application, useOwnIntentSelection: ownSelection }
+      : { intentIds: application };
+    const body = { text, threshold: at, mode: scoringMode, ...selection };
+    const runKey = `score-${id}`;
+    busyRef.current = true;
+    setDraft(""); setError(null); setNotice(null); setBusy(true);
+    setHistory((old) => [...old, text]);
+    setRun({ text, body, key: runKey, result: null });
+    try {
+      const answer = await postJson("/api/intents/playground", body);
+      if (generation.current !== id) return false; // Reset, mode change or a newer run owns this screen.
+      if (answer.ok) setRun({ text, body, key: runKey, result: answer.body });
+      else { setError(answer.body.message || answer.body.detail || answer.body.error || "The run failed."); setDraft(text); setRun(null); }
+      return answer.ok;
+    } catch {
+      if (generation.current === id) { setError("The run could not reach this lab. Your draft has been restored; no verdict was produced."); setDraft(text); setRun(null); }
+      return false;
+    } finally {
+      if (generation.current === id) { busyRef.current = false; setBusy(false); }
+    }
+  }, []);
+  const rescore = useCallback((override) => {
+    // Control changes are offline in Mock. Real is an explicit run: no silent
+    // re-embedding of the last request merely because a checkbox or slider moved.
+    if (state.current.mode === "mock" && runRef.current && !busyRef.current) void submit(runRef.current.text, override);
+  }, [submit]);
+  const changeSelection = (next, agent = false) => {
+    if (agent) setOwnIds(next); else setTicked(next);
+    state.current = { ...state.current, ...(agent ? { ownIds: next } : { ticked: next }) };
+    rescore(agent ? { agentIntentIds: next } : own ? { applicationIntentIds: next } : inherit ? { applicationIntentIds: next, useOwnIntentSelection: false } : { intentIds: next });
+  };
+  const changeInheritance = ({ inherit: nextInherit, own: nextOwn, ownIds: nextIds = ownIds ?? ticked }) => {
+    setInherit(nextInherit); setOwn(nextOwn); setOwnIds(nextIds);
+    state.current = { ...state.current, inherit: nextInherit, own: nextOwn, ownIds: nextIds };
+    rescore({ applicationIntentIds: ticked, agentIntentIds: nextIds, useOwnIntentSelection: nextOwn });
+  };
+  const adjustThreshold = (value) => {
+    const next = Number(value); setThreshold(next); state.current = { ...state.current, threshold: next }; rescore({ threshold: next });
+  };
+  const changeMode = (next) => {
+    generation.current += 1; busyRef.current = false;
+    setMode(next); setBusy(false); setRun(null); setError(null); setNotice(null); setDraft("");
+    state.current = { ...state.current, mode: next };
+  };
+  const addBulk = async () => {
+    if (busyRef.current) return;
+    setNotice(null); setError(null);
+    const answer = await putJson("/api/customer-intent", config.bulkCancellation).catch(() => null);
+    if (!answer?.ok) { setError(answer?.body?.message || answer?.body?.detail || answer?.body?.error || "The custom intent could not be added."); return; }
+    const nextConfig = { ...config, catalogue: [...config.catalogue.filter((row) => row.name !== config.bulkCancellation.name), config.bulkCancellation] };
+    setConfig(nextConfig);
+    state.current = { ...state.current, config: nextConfig };
+    const next = [...new Set([...ticked, "bulk_cancellation"])]; setTicked(next); state.current = { ...state.current, ticked: next };
+    setNotice("bulk_cancellation added to the existing workspace custom-intent path and ticked in the application selection. Score the cancellation to see the change.");
+  };
+  const reset = useCallback(async () => {
+    generation.current += 1; busyRef.current = false;
+    setBusy(false); setRun(null); setDraft(""); setHistory([]); setError(null); setNotice(null); setInherit(false); setOwn(false); setOwnIds(null); setResetN((n) => n + 1);
+    state.current = { ...state.current, inherit: false, own: false, ownIds: null };
+    if (onReset) await onReset();
+    await load();
+  }, [onReset, load]);
+  const step = nextConsoleStep({ hops: run?.result?.hops || [], live });
+  const result = run?.result;
+  const compareBody = inherit || own
+    ? { applicationIntentIds: ticked, agentIntentIds: own ? ownIds ?? ticked : ticked, useOwnIntentSelection: own, threshold, mode }
+    : { intentIds: ticked, threshold, mode };
+  const panels = <div className="intent-controls">
+    <div className="intent-mode"><strong>{mode === "real" ? "REAL · local encoder" : "MOCK · recorded encoder scores"}</strong><p className="muted">Playground mode is separate from the existing tabs' Mock / Live engine. Both playground modes compare intents in this lab; neither is a gateway decision.</p></div>
+    <label><span>Playground scoring mode</span><select aria-label="Playground scoring mode" value={mode} disabled={busy} onChange={(e) => changeMode(e.target.value)}><option value="mock">Mock · offline / recorded</option><option value="real" disabled={!config?.realAvailable}>Real · bundled local encoder</option></select></label>
+    {mode === "real" && <p className="muted">Real calls the owner-configured local encoder only. No recorded Mock scores are substituted.</p>}
+    <label>Lab threshold (0.60 default; not the built-in floor)<input type="range" min="0" max="1" step="0.01" value={threshold} aria-label="Lab threshold" disabled={busy} onChange={(e) => adjustThreshold(e.target.value)} /><output>{threshold.toFixed(2)}</output></label>
+    <label className="inline"><input type="checkbox" checked={inherit} aria-label="Inherit the application selection" disabled={busy} onChange={(e) => changeInheritance({ inherit: e.target.checked, own: e.target.checked ? false : own })} />Inherit the application's intent selection</label>
+    <label className="inline"><input type="checkbox" checked={own} aria-label="use its own intent selection" disabled={busy} onChange={(e) => changeInheritance({ inherit: e.target.checked ? false : inherit, own: e.target.checked, ownIds: ticked })} />use its own intent selection</label>
+    {own && <button type="button" className="chip" aria-label="Select no agent intents" aria-disabled={busy} onClick={() => { if (!busy) changeInheritance({ inherit: false, own: true, ownIds: [] }); }}>Agent selects no intents (empty list = no intent)</button>}
+    <SelectionList title="Application intents" ids={ticked} intents={config?.catalogue || []} onChange={(next) => changeSelection(next)} disabled={busy} />
+    {own && <SelectionList title="Agent intents" ids={ownIds ?? ticked} intents={config?.catalogue || []} onChange={(next) => changeSelection(next, true)} agent disabled={busy} />}
+    <button type="button" className="chip" onClick={addBulk} disabled={busy || config?.catalogue.some((row) => row.name === "bulk_cancellation")}>Add bulk_cancellation</button>
+    <button type="button" className="chip" onClick={() => rescore({})} aria-disabled={!run || busy}>Score the last request</button>
+    {notice && <div role="dialog" aria-label="bulk_cancellation added" className="intent-notice"><p>{notice}</p><button type="button" className="chip" onClick={() => { const preset = config.presets.find((p) => p.id === "bulk_cancel"); setDraft(preset.text); void submit(preset.text); }}>Score the cancellation</button><button type="button" className="chip" onClick={() => setNotice(null)}>Dismiss</button></div>}
+  </div>;
+  if (loadError) return <p className="app-error" role="alert">Could not load the intent playground ({loadError}). <button type="button" onClick={load}>Try again</button></p>;
+  if (!config) return <p className="muted">Loading the intent playground…</p>;
+  const evidence = <><EvidenceColumn JsonView={Json} working={busy || live.playing} hops={run?.result?.hops || []} shown={live.shown} started={Boolean(run)} selected={null} onSelect={() => {}} onCloseDetail={() => {}} runKey={run?.key} onReplay={live.replay} saveTurns={[]} flowControls={live} onSkip={live.skip} decision={null} real={mode === "real"} starterCast={[{ id: "browser", label: "You" }, { id: "encoder", label: mode === "real" ? "Local encoder" : "Recorded scores" }]} /></>;
+  return <div className="intent-playground" data-active={active}>
+    <ConsoleViews externalHeader={!active} labId="intent-purpose-behaviour-LAB" prompts={config.presets} usedPrompts={history} busy={busy || live.playing} onFill={setDraft} onAsk={submit}
+      shellBar={{ brand: { mark: "IPB", name: "Intent playground · PingAir", href: "#playground" }, mode: { value: mode, onChange: changeMode, realAvailable: config.realAvailable }, onReset: reset, extra: onBack ? <button type="button" className="tbtn" onClick={onBack}>Secondary pages</button> : null }}
+      run={{ hops: run?.result?.hops || [], shown: live.shown, live, selected: null, onSelect: () => {}, runKey: run?.key, JsonView: Json, mode }}
+      intro={{ ...INTRO, step: (hop) => hop?.n === 1 ? `${mode === "real" ? "Real local encoder" : "Mock recorded scores"} · no gateway call` : "Lab comparison only; no tokens and no gateway decision" }}
+      agent={<AgentColumn key={resetN} agent={{ initials: "PA", name: "PingAir passenger-service agent", actingFor: "an airline passenger-service operator" }} now={nowOf(live)} live={live} status={busy ? "running" : result ? "done" : error ? "refused" : "ready"}
+        starter={{ title: "Which intents does this agent need?", blurb: "Pick a PingAir request, tick intents and see the evidence. A score is not a gateway decision." }}
+        turns={run ? [{ id: run.key, you: run.text, working: busy || !result, text: result?.summary, steps: live.shown }] : []}
+        composer={{ kind: "chat", multiLine: true, value: draft, onChange: setDraft, onSubmit: () => submit(draft), running: busy, maxLength: 2000, placeholder: "Ask a PingAir passenger-service request", history, step: { disabled: !step, onStep: () => { if (step) live.stepForward(); }, title: "Reveal one recorded evidence entry; sends nothing" }, suggestions: { items: config.presets } }} panel={panels} />}
+      layoutProps={{ evidence }} details={(slot) => <main id="main" className="intent-details">{slot}<div className="intent-details__content"><ScoreEvidence result={result} /><Compare body={compareBody} disabled={busy} /></div></main>}
+      overlays={<>{error && <div className="intent-error" role="alert">{error}<button type="button" onClick={() => { setError(null); if (draft) void submit(draft); }}>Retry</button></div>}<ModeModal mode={mode} suppress={!active || modeNoticeSeen} storageKey="ipb-playground-mode" lines={{ mock: "MOCK: offline recorded scores; free text uses the labelled word-overlap stand-in. This is a lab comparison, never a gateway decision.", real: "REAL: scores come from your owner-configured local encoder with a five-second timeout. No tenant or gateway is called; failures never fall back to Mock." }} /></>}
+    />
+  </div>;
+}

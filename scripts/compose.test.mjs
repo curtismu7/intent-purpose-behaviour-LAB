@@ -46,9 +46,49 @@ test('compose default host port and Dockerfile port are allowed ports and agree'
   assert.match(docker, /^USER node$/m);
 });
 
+test('the production image copies the recorded scores the Mock playground reads at boot', () => {
+  const docker = here('Dockerfile');
+  assert.match(docker, /^COPY docs\/specs\/2026-12-08-intent-playground-scores\.json docs\/specs\/2026-12-08-intent-playground-scores\.json$/m);
+  assert.match(here('.dockerignore'), /^!docs\/specs\/2026-12-08-intent-playground-scores\.json$/m);
+});
+
 test('the container is locked down: read-only fs, no capabilities, no new privileges', () => {
   const compose = here('docker-compose.yml');
   assert.match(compose, /read_only: true/);
   assert.match(compose, /cap_drop: \[ALL\]/);
   assert.match(compose, /no-new-privileges:true/);
+});
+
+test('bundled Real encoder is pinned, unpublished, non-root and does not hold up Mock', () => {
+  const compose = here('docker-compose.yml');
+  const lab = compose.split(/\n  encoder-model:/)[0];
+  assert.match(lab, /IPB_INTENT_ENCODER_URL: \$\{IPB_INTENT_ENCODER_URL:-http:\/\/encoder:8080\}/);
+  assert.doesNotMatch(lab, /depends_on:/);
+  const jobs = compose.split(/^  (?=encoder(?:-model)?:$)/m).slice(1);
+  assert.equal(jobs.length, 2);
+  for (const job of jobs) {
+    assert.match(job, /llama\.cpp.*@sha256:fd349ea1bebb5b2eb1e31987260d955261d6c9f2d72bf7768d7922e76f0dcb1a/);
+    assert.match(job, /user: "1000:1000"/);
+    assert.match(job, /read_only: true/);
+    assert.doesNotMatch(job, /^    ports:/m);
+    assert.match(job, /- \$\{INTENT_MODEL_DIR:-\.\/encoder-models\}:\/models/);
+  }
+  assert.match(jobs[1], /read_only: true/);
+  assert.match(jobs[1], /restart: unless-stopped/);
+  assert.match(jobs[1], /encoder-model:\n        condition: service_completed_successfully/);
+  assert.match(jobs[1], /curl", "--fail", "--silent", "http:\/\/localhost:8080\/health/);
+  assert.match(jobs[1], /--pooling\n      - mean/);
+  assert.doesNotMatch(jobs[0], /^    restart:/m);
+});
+
+test('the one-shot model fetch checks a pinned URL, byte size, digest and atomic rename', () => {
+  const script = here('scripts/encoder-model.sh');
+  assert.match(script, /0188c9bf409793f810680a5a431e7b899c46104c/);
+  assert.match(script, /146146432/);
+  assert.match(script, /sha=3e24342164b3d94991ba9692fdc0dd08e3fd7362e0aacc396a9a5c54a544c3b7/);
+  assert.match(script, /sha256sum -c/);
+  assert.match(script, /tmp="\$dir\/\.\$name\.download\.\$\$"/);
+  assert.match(script, /trap 'rm -f "\$tmp"'/);
+  assert.match(script, /mv "\$tmp" "\$dir\/\$name"/);
+  assert.match(script, /\$\(id -u\)" -ne 0/);
 });

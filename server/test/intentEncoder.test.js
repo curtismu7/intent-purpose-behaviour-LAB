@@ -1,0 +1,92 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { encoderConfig, cosine, createEncoder } from '../src/intentEncoder.js';
+
+for (const input of [
+  {},
+  { IPB_INTENT_ENCODER_URL: 'http://example.com' },
+  { IPB_INTENT_ENCODER_URL: 'https://192.0.2.1/v1/embeddings' },
+  { IPB_INTENT_ENCODER_URL: 'http://localhost:8771:bad' },
+  { IPB_INTENT_ENCODER_URL: 'ftp://localhost:8771' },
+  { IPB_INTENT_ENCODER_URL: 'http://localhost:8771/v1/embeddings?other=path' },
+]) test('only a configured loopback encoder base URL is accepted', () => {
+  const cfg = encoderConfig(input);
+  assert.equal(cfg.configured, false);
+  if (input.IPB_INTENT_ENCODER_URL) assert.match(cfg.reason, /IPB_INTENT_ENCODER_URL/);
+});
+
+for (const host of ['localhost', '127.0.0.1', '[::1]', 'host.docker.internal', 'encoder']) test(`encoder accepts ${host} only as a fixed local base`, () => {
+  const cfg = encoderConfig({ IPB_INTENT_ENCODER_URL: `http://${host}:${host === 'encoder' ? '8080' : '8771'}` });
+  assert.equal(cfg.configured, true);
+  assert.equal(cfg.endpoint, `http://${host}:${host === 'encoder' ? '8080' : '8771'}/v1/embeddings`);
+});
+
+test('cosine similarity is stable and does not invent a comparison for invalid vectors', () => {
+  assert.equal(cosine([1, 0], [1, 0]), 1);
+  assert.equal(cosine([1, 0], [0, 1]), 0);
+  assert.equal(cosine([], [1]), 0);
+  assert.equal(cosine([0], [1]), 0);
+});
+
+test('encoder submission has a 5 second deadline and the model is nomic-embed-text-v1.5', async () => {
+  let submitted;
+  const encoder = createEncoder({ env: { IPB_INTENT_ENCODER_URL: 'http://localhost:8771' }, fetchFn: async (_url, init) => {
+    submitted = init;
+    assert.equal(init.signal.aborted, false);
+    assert.equal(init.signal.reason, undefined);
+    assert.equal(init.signal.constructor.name, 'AbortSignal');
+    throw Object.assign(new Error('slow'), { name: 'TimeoutError' });
+  } });
+  await assert.rejects(() => encoder.embed(['one']), (e) => e.code === 'encoder_timeout');
+  assert.equal(submitted.body, JSON.stringify({ input: ['one'], model: 'nomic-embed-text-v1.5' }));
+  assert.equal(submitted.signal.timeout, undefined);
+  assert.equal(submitted.redirect, 'error');
+});
+
+const response = (body) => new Response(typeof body === 'string' ? body : JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+
+test('a large warmup is bounded into 32-exemplar requests and never accepts a model change', async () => {
+  const batches = [];
+  const encoder = createEncoder({ env: { IPB_INTENT_ENCODER_URL: 'http://localhost:8771' }, fetchFn: async (_url, init) => {
+    const input = JSON.parse(init.body).input;
+    batches.push(input);
+    return response({ model: 'same-model', data: input.map(() => ({ embedding: [1, 0] })) });
+  } });
+  await encoder.embed(Array.from({ length: 65 }, (_, index) => `exemplar-${index}`));
+  assert.deepEqual(batches.map((batch) => batch.length), [32, 32, 1]);
+  const changed = createEncoder({ env: { IPB_INTENT_ENCODER_URL: 'http://localhost:8771' }, fetchFn: async (_url, init) => {
+    const input = JSON.parse(init.body).input;
+    return response({ model: input.length === 32 ? 'same-model' : 'different-model', data: input.map(() => ({ embedding: [1, 0] })) });
+  } });
+  await assert.rejects(() => changed.embed(Array.from({ length: 33 }, () => 'example')), (error) => error.code === 'encoder_malformed');
+});
+
+test('a stalled response body is covered by the same request deadline', async () => {
+  const encoder = createEncoder({ env: { IPB_INTENT_ENCODER_URL: 'http://localhost:8771' }, fetchFn: async (_url, init) => ({
+    ok: true,
+    body: { getReader: () => ({ read: () => new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true })) }) },
+  }) });
+  await assert.rejects(() => encoder.embed(['one']), (error) => error.code === 'encoder_timeout' && /5 seconds/.test(error.message));
+});
+test('equivalent definitions reuse vectors, but a changed exemplar cannot inherit a cached result', async () => {
+  const inputs = [];
+  const encoder = createEncoder({ env: { IPB_INTENT_ENCODER_URL: 'http://localhost:8771' }, fetchFn: async (_url, init) => {
+    const input = JSON.parse(init.body).input; inputs.push(input);
+    return response({ model: 'test-encoder', data: input.map((text) => ({ embedding: text === 'changed' ? [0, 1] : [1, 0] })) });
+  } });
+  const original = [{ name: 'one', exemplars: ['original'] }];
+  const first = await encoder('request', original);
+  assert.equal(first.scores.one, 1);
+  await encoder('request', [{ name: 'one', exemplars: ['original'] }]);
+  assert.equal(inputs.length, 3);
+  const changed = await encoder('request', [{ name: 'one', exemplars: ['changed'] }]);
+  assert.equal(changed.scores.one, 0);
+  assert.equal(inputs.length, 5);
+});
+
+test('an oversized encoder response is refused before JSON parsing', async () => {
+  let cancelled = false;
+  const encoder = createEncoder({ env: { IPB_INTENT_ENCODER_URL: 'http://localhost:8771' }, fetchFn: async () => ({ ok: true, body: { getReader: () => ({ read: async () => ({ done: false, value: new Uint8Array(51 * 1024 * 1024) }), cancel: async () => { cancelled = true; } }) } }) });
+  await assert.rejects(() => encoder.embed(['one']), (error) => error.code === 'encoder_malformed' && /50 MB/.test(error.message));
+  assert.equal(cancelled, true);
+});

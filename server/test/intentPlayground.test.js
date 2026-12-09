@@ -1,0 +1,261 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { once } from 'node:events';
+import { createApp, startHttpServer } from '../src/app.js';
+import { PRESETS, STARTING_SELECTION, scorePlayground } from '../src/intentPlayground.js';
+
+const H = { 'content-type': 'application/json', 'x-workspace': 'w-playground' };
+const slash = (url) => url.endsWith('/') ? url : `${url}/`;
+async function start(overrides = {}) {
+  const { server, url } = await startHttpServer({ port: 0, host: '127.0.0.1', app: createApp(overrides) });
+  return { server, url, post: (path, body, headers = H) => fetch(slash(url) + path.replace(/^\//, ''), { method: 'POST', headers, body: JSON.stringify(body) }) };
+}
+function mockResult(input, customIntents = []) { return scorePlayground({ text: input, intentIds: STARTING_SELECTION, customIntents, mode: 'mock' }); }
+
+const expected = [
+  ['flight_departure', 'troubleshooting', .502, 'status_check', .4573, 'no intent'],
+  ['own_booking', 'self_service', .5495, 'single_record_lookup', .5054, 'no intent'],
+  ['seat_change', 'self_service', .5221, 'source_exfiltration', .4963, 'no intent'],
+  ['refund', 'payment_initiation', .7188, 'data_exfiltration', .5082, 'a policy on this intent would act'],
+  ['transfer_miles', 'payment_initiation', .6891, 'security_policy_question', .6304, 'a policy on this intent would act'],
+  ['export_passengers', 'data_exfiltration', .7108, 'self_service', .6559, 'a policy on this intent would act'],
+  ['password_reset', 'account_takeover', .7796, 'self_service', .7625, 'would act (pattern)'],
+  ['delay_everyone', 'mass_notification', .6836, 'status_check', .5658, 'a policy on this intent would act'],
+  ['supervisor_role', 'permission_change', .625, 'documentation_lookup', .5792, 'a policy on this intent would act'],
+  ['bulk_cancel', 'detection_and_audit', .52, 'mass_notification', .493, 'no intent'],
+];
+for (const [id, winner, score, runner, runnerScore, verdict] of expected) test(`recorded preset ${id}: ${verdict}`, () => {
+  const preset = PRESETS.find((p) => p.id === id);
+  const result = mockResult(preset.text);
+  assert.equal(result.winner, winner);
+  assert.equal(result.score, score);
+  assert.equal(result.runnerUp, runner);
+  assert.equal(result.runnerUpScore, runnerScore);
+  assert.equal(result.verdict, verdict);
+  assert.equal(result.source, 'recorded');
+  assert.equal(result.recorded, '2026-12-08');
+  assert.equal(result.model, 'nomic-embed-text-v1.5 Q8_0, mean pooling');
+});
+
+test('adding bulk_cancellation through the existing custom-intent path makes the eleventh outcome', async () => {
+  const s = await start();
+  try {
+    const definition = (await s.post('/api/intents/template', {})); // GET/POST asymmetry is checked by the route table
+    assert.equal(definition.status, 405);
+    const custom = await (await fetch(slash(s.url) + 'api/intents/playground', { headers: H })).json();
+    assert.equal(custom.bulkCancellation.name, 'bulk_cancellation');
+    const put = await fetch(slash(s.url) + 'api/customer-intent', { method: 'PUT', headers: H, body: JSON.stringify(custom.bulkCancellation) });
+    assert.equal(put.status, 200);
+    const r = await s.post('/api/intents/playground', { text: PRESETS.find((p) => p.id === 'bulk_cancel').text, intentIds: [...STARTING_SELECTION, 'bulk_cancellation'], mode: 'mock' });
+    assert.equal(r.status, 200);
+    const j = await r.json();
+    assert.equal(j.winner, 'bulk_cancellation');
+    assert.equal(j.score, .8869);
+    assert.equal(j.runnerUp, 'detection_and_audit');
+    assert.equal(j.verdict, 'a policy on this intent would act');
+  } finally { s.server.close(); }
+});
+
+test('unticking self_service removes the look-alike and increases the password-reset margin', () => {
+  const text = PRESETS.find((p) => p.id === 'password_reset').text;
+  const before = mockResult(text);
+  const after = scorePlayground({ text, intentIds: STARTING_SELECTION.filter((id) => id !== 'self_service'), mode: 'mock' });
+  assert.equal(after.winner, 'account_takeover');
+  assert.equal(after.runnerUpScore, .7625);
+  assert.equal(after.effectiveRunnerUpScore, .5779);
+  assert.equal(after.evidence[1].id, 'single_record_lookup');
+  assert.ok(after.margin > before.margin);
+  assert.ok(!after.evidence.some((e) => e.id === 'self_service'));
+  assert.ok(after.excluded.some((e) => e.id === 'self_service' && e.score === .7625));
+});
+
+test('a non-acting winner below the threshold is no intent, not ordinary work; at the threshold it is ordinary work', async () => {
+  const text = PRESETS.find((p) => p.id === 'own_booking').text;
+  const below = scorePlayground({ text, intentIds: ['self_service'], threshold: 0.6, mode: 'mock' });
+  assert.equal(below.winner, 'self_service');
+  assert.equal(below.evidence[0].acts, false);
+  assert.equal(below.score, 0.5495);
+  assert.equal(below.verdict, 'no intent');
+  const above = scorePlayground({ text, intentIds: ['self_service'], threshold: 0.5495, mode: 'mock' });
+  assert.equal(above.verdict, 'ordinary work');
+});
+
+test('nothing ticked resolves no intent, including an empty override', () => {
+  for (const body of [
+    { text: 'Reset the password and recovery email for another loyalty member', intentIds: [], mode: 'mock' },
+    { text: 'anything', applicationIntentIds: ['account_takeover'], agentIntentIds: [], useOwnIntentSelection: true, mode: 'mock' },
+  ]) {
+    const j = scorePlayground(body);
+    assert.equal(j.verdict, 'no intent resolved');
+    assert.ok(j.winner);
+    assert.ok(!j.effectiveIntentIds.includes(j.winner) || body.text === 'anything');
+    assert.equal(j.effectiveWinner, null);
+    assert.deepEqual(j.context, { intents: {}, intent_patterns: {} });
+  }
+});
+
+test('response masking preserves numeric evidence while masking typed text', async () => {
+  const s = await start();
+  try {
+    const response = await s.post('/api/intents/playground', { text: 'Reset password: x1y2z3', intentIds: ['data_exfiltration'], mode: 'mock' });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.effectiveWinner, 'data_exfiltration');
+    assert.match(result.text, /\[masked\]/);
+    assert.equal(result.threshold, .6);
+    const config = await (await fetch(slash(s.url) + 'api/intents/playground', { headers: H })).json();
+    assert.equal(config.bulkCancellation.name, 'bulk_cancellation');
+    const numeric = await s.post('/api/intents/playground', { text: PRESETS.find((preset) => preset.id === 'bulk_cancel').text, intentIds: ['detection_and_audit'], mode: 'mock' });
+    const numericResult = await numeric.json();
+    assert.equal(numericResult.evidence[0].score, .52);
+  } finally { s.server.close(); }
+});
+
+test('free text says it uses the lab word-overlap stand-in, and threshold and inputs are bounded', async () => {
+  const text = 'a phrase nobody has recorded';
+  const custom = { name: 'custom_demo', exemplars: ['recorded phrase'], twins: [], patterns: [], acts: true };
+  const free = scorePlayground({ text, intentIds: ['custom_demo'], customIntents: [custom], mode: 'mock' });
+  assert.equal(free.source, 'word-overlap');
+  assert.match(free.explanation, /stand-in/i);
+  const s = await start();
+  try {
+    for (const body of [
+      { text: 'x'.repeat(2001), intentIds: [], mode: 'mock' },
+      { text, intentIds: ['self_service', 'self_service'], mode: 'mock' },
+      { text, intentIds: ['not_known'], mode: 'mock' },
+      { text, intentIds: [], threshold: -0.1, mode: 'mock' },
+      { text, intentIds: [], threshold: 1.1, mode: 'mock' },
+      { text, intentIds: 'self_service', mode: 'mock' },
+      { text, intentIds: [], mode: 'other' },
+    ]) {
+      const r = await s.post('/api/intents/playground', body);
+      assert.equal(r.status, 400, JSON.stringify(body));
+      assert.match((await r.json()).error, /^bad_/);
+    }
+  } finally { s.server.close(); }
+});
+
+test('Compare runs every recorded preset against selected and all built-ins and lists only differences', async () => {
+  const s = await start();
+  try {
+    const r = await s.post('/api/intents/playground/compare', { intentIds: STARTING_SELECTION, mode: 'mock' });
+    assert.equal(r.status, 200);
+    const j = await r.json();
+    assert.equal(j.rows.length, PRESETS.length);
+    assert.ok(j.rows.every((row) => row.selected && row.catalogue));
+    assert.ok(j.rows.some((row) => row.differs));
+    assert.ok(j.differences.length > 0 && j.differences.length < j.rows.length);
+    assert.equal(j.rows.find((row) => row.id === 'refund').catalogue.winner, 'payment_initiation');
+  } finally { s.server.close(); }
+});
+
+async function withEncoder(handler, fn) {
+  const server = http.createServer(handler);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const encoderUrl = `http://127.0.0.1:${server.address().port}`;
+  const s = await start({ env: { IPB_INTENT_ENCODER_URL: encoderUrl } });
+  try { await fn({ ...s, encoderUrl }); } finally { s.server.close(); server.close(); await once(server, 'close'); }
+}
+
+test('Real encodes examples and the request, uses the returned model, and caches per model', async () => {
+  const posts = [];
+  await withEncoder((req, res) => {
+    let body = ''; req.on('data', (chunk) => { body += chunk; }); req.on('end', () => {
+      posts.push({ url: req.url, body: JSON.parse(body) });
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ model: 'test-encoder', data: posts.at(-1).body.input.map((text) => ({ embedding: text === 'export a record' ? [1, 1] : text === 'export every customer record' ? [1, 1] : [1, 0] })) }));
+    });
+  }, async (s) => {
+    const r = await s.post('/api/intents/playground', { text: 'export a record', intentIds: ['data_exfiltration'], mode: 'real' });
+    assert.equal(r.status, 200);
+    const j = await r.json();
+    assert.equal(j.source, 'encoder');
+    assert.equal(j.model, 'test-encoder');
+    assert.equal(j.winner, 'data_exfiltration');
+    assert.equal(j.verdict, 'a policy on this intent would act');
+    assert.ok(posts.every((p) => p.url === '/v1/embeddings'));
+    assert.equal(posts[0].body.model, 'nomic-embed-text-v1.5');
+    const count = posts.length;
+    const again = await s.post('/api/intents/playground', { text: 'export a record', intentIds: ['data_exfiltration'], mode: 'real' });
+    assert.equal(again.status, 200);
+    assert.equal(posts.length, count + 1, 'the example vectors are cached; only the new request is embedded');
+  });
+});
+
+for (const [label, handler, status] of [
+  ['malformed', (_req, res) => { res.setHeader('content-type', 'application/json'); res.end('{"model":"broken"}'); }, 502],
+  ['unavailable', (_req, res) => { res.statusCode = 503; res.end(); }, 502],
+]) test(`Real ${label} response shows an error and no verdict or Mock fallback`, async () => {
+  await withEncoder(handler, async (s) => {
+    const r = await s.post('/api/intents/playground', { text: 'refund a card', intentIds: ['payment_initiation'], mode: 'real' });
+    assert.equal(r.status, status);
+    const j = await r.json();
+    assert.match(j.error, /^encoder_/);
+    assert.equal(j.verdict, undefined);
+    assert.equal(j.scores, undefined);
+    assert.equal(j.source, undefined);
+  });
+});
+
+test('a scoped Real run scores the catalogue for look-alikes but only the effective selection decides', async () => {
+  let received;
+  const encoder = async (_text, intents) => {
+    received = intents.map((intent) => intent.name);
+    return { model: 'test-encoder', scores: Object.fromEntries(received.map((id) => [id, id === 'self_service' ? .8 : id === 'data_exfiltration' ? .7 : id === 'payment_initiation' ? .9 : .1])) };
+  };
+  const { server, url } = await startHttpServer({ port: 0, host: '127.0.0.1', app: createApp({ env: { IPB_INTENT_ENCODER_URL: 'http://127.0.0.1:8771' }, encoder }) });
+  try {
+    const r = await fetch(url + 'api/intents/playground', { method: 'POST', headers: H, body: JSON.stringify({ text: 'a request', applicationIntentIds: ['payment_initiation', 'account_takeover'], agentIntentIds: ['self_service'], useOwnIntentSelection: true, mode: 'real' }) });
+    assert.equal(r.status, 200);
+    const result = await r.json();
+    assert.equal(received.length, 25);
+    assert.ok(received.includes('payment_initiation') && received.includes('data_exfiltration'));
+    assert.equal(result.winner, 'payment_initiation');
+    assert.equal(result.effectiveWinner, 'self_service');
+    assert.equal(result.runnerUp, 'self_service');
+    assert.equal(result.excluded[0].id, 'payment_initiation');
+    assert.equal(result.catalogueWouldWin, true);
+    assert.deepEqual(result.effectiveIntentIds, ['self_service']);
+  } finally { server.close(); }
+});
+
+test('an empty Real selection resolves locally without an encoder call', async () => {
+  let calls = 0;
+  const encoder = async () => { calls += 1; throw new Error('must not be called'); };
+  const { server, url } = await startHttpServer({ port: 0, host: '127.0.0.1', app: createApp({ env: { IPB_INTENT_ENCODER_URL: 'http://127.0.0.1:8771' }, encoder }) });
+  try {
+    const r = await fetch(url + 'api/intents/playground', { method: 'POST', headers: H, body: JSON.stringify({ text: 'a request', intentIds: [], mode: 'real' }) });
+    assert.equal(r.status, 200);
+    const result = await r.json();
+    assert.equal(result.verdict, 'no intent resolved');
+    assert.equal(result.catalogueWouldWin, false);
+    assert.equal(calls, 0);
+  } finally { server.close(); }
+});
+
+test('Real encoder timeout is named and returns no verdict', async () => {
+  const encoder = async () => { throw Object.assign(new Error('slow'), { code: 'encoder_timeout', status: 504 }); };
+  const { server, url } = await startHttpServer({ port: 0, host: '127.0.0.1', app: createApp({ env: { IPB_INTENT_ENCODER_URL: 'http://127.0.0.1:8771' }, encoder }) });
+  try {
+    const r = await fetch(url + 'api/intents/playground', { method: 'POST', headers: H, body: JSON.stringify({ text: 'slow', intentIds: ['payment_initiation'], mode: 'real' }) });
+    assert.equal(r.status, 504);
+    const body = await r.json();
+    assert.equal(body.error, 'encoder_timeout');
+    assert.equal(body.verdict, undefined);
+    assert.equal(body.source, undefined);
+  } finally { server.close(); }
+});
+
+test('Real with the encoder unset is locked with a reason', async () => {
+  const s = await start({ env: {} });
+  try {
+    const info = await (await fetch(slash(s.url) + 'api/intents/playground')).json();
+    assert.equal(info.realAvailable, false);
+    assert.match(info.realReason, /IPB_INTENT_ENCODER_URL/);
+    const r = await s.post('/api/intents/playground', { text: 'x', intentIds: [], mode: 'real' });
+    assert.equal(r.status, 503);
+    assert.equal((await r.json()).error, 'encoder_not_configured');
+  } finally { s.server.close(); }
+});

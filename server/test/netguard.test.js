@@ -4,7 +4,29 @@ import net from 'node:net';
 import http from 'node:http';
 import dns from 'node:dns';
 import dgram from 'node:dgram';
-import { installNetguard, netguardSelfTest } from '../src/netguard.js';
+import { once } from 'node:events';
+import { installNetguard, netguardSelfTest, withLocalEncoderOrigin } from '../src/netguard.js';
+
+test('the configured encoder origin is temporary, exact, and safe across overlapping runs', async (t) => {
+  const server = http.createServer((_req, res) => { res.end('{}'); });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const g = installNetguard();
+  t.after(() => g.restore());
+  await assert.rejects(fetch('http://encoder:8080/v1/embeddings'), /network blocked/);
+  const one = withLocalEncoderOrigin(url, () => Promise.all([
+    fetch(`${url}/v1/embeddings`),
+    assert.rejects(fetch('http://encoder.invalid:8080'), /network blocked/),
+    assert.rejects(fetch(`http://user@${new URL(url).host}/v1/embeddings`), /blocked|credentials|URL/i),
+    assert.rejects(fetch(url.replace('http:', 'https:') + '/v1/embeddings'), /network blocked|EPROTO|SSL|fetch failed/),
+    assert.throws(() => net.connect({ host: '192.0.2.1', port: 80 }), /network blocked/),
+  ]));
+  const two = withLocalEncoderOrigin(url, () => fetch(`${url}/v1/embeddings`));
+  await Promise.all([one, two]);
+  await assert.rejects(fetch('http://encoder:8080/v1/embeddings'), /network blocked/);
+});
 
 test('self-test: every route out is refused and recorded, none reaches the network', async () => {
   const r = await netguardSelfTest();
