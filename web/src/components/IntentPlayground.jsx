@@ -100,7 +100,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
   const runRef = useRef(null);
   const requestText = useRef(null);
   const preservedDraft = useRef(null);
-  const retryText = useRef(null);
+  const retryOperation = useRef(null);
   const current = { config, ticked, threshold, inherit, own, ownIds, mode };
   state.current = current;
   runRef.current = run;
@@ -116,6 +116,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
     generation.current += 1; busyRef.current = false;
     requestText.current = null;
     preservedDraft.current = null;
+    retryOperation.current = null;
     setBusy(false); setRun(null); setError(null); setNotice(null);
     setCatalogueRevision((revision) => revision + 1);
   }, []);
@@ -149,6 +150,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
     setReconciling(true);
     preservedDraft.current = null;
     requestText.current = null;
+    retryOperation.current = null;
     setMode("mock"); setBusy(false); setRun(null); setDraft(""); setHistory([]); setError(null); setNotice(null); setInherit(false); setOwn(false); setOwnIds(null); setResetN((n) => n + 1);
     state.current = { ...state.current, mode: "mock", inherit: false, own: false, ownIds: null };
     // Parent Reset returns the signal it publishes, so self-Reset marks that signal handled first.
@@ -180,8 +182,17 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
 
   const live = useRevealedHops({ hops: run?.result?.hops || [], runKey: run?.key || "" });
   const submit = useCallback(async (text, override = null) => {
+    // Each retry is bound to the operation and generation that failed it.
+    const retry = override?.retry === true;
+    if (retry) {
+      const pending = retryOperation.current;
+      if (!pending || pending.kind !== "score" || pending.generation !== generation.current) return false;
+      retryOperation.current = null;
+    }
     // Rescore receives the just-edited control as an override: do not build the body from the previous render.
-    const snapshot = { ...state.current, ...(override?.retry ? null : override) };
+    const snapshot = { ...state.current, ...(retry ? null : override) };
+    const rescoring = runRef.current != null;
+    if (rescoring) retryOperation.current = null;
     if (busyRef.current || !String(text).trim() || !snapshot.config) return false;
     const id = ++generation.current;
     const { config: currentConfig, ticked: application, threshold: at, inherit: inherited, own: ownSelection, ownIds: agent, mode: scoringMode } = snapshot;
@@ -194,12 +205,21 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
     // Retry resends the submitted text, then leaves any older draft in place on failure.
     const restoreDraft = preservedDraft.current;
     preservedDraft.current = null;
-    retryText.current = { text, restoreDraft: restoreDraft ?? text };
+    if (!retry) retryOperation.current = null;
     requestText.current = text; // Resubmission only; completed transcript and history use the sanitized reply.
     busyRef.current = true;
     setDraft(""); setError(null); setNotice(null); setBusy(true);
-    setHistory((old) => old.at(-1) === text ? old : [...old, text]);
+    setHistory((old) => {
+      const withoutOriginal = retry ? old.filter((entry) => entry !== text) : old;
+      return withoutOriginal.at(-1) === text ? withoutOriginal : [...withoutOriginal, text];
+    });
     setRun({ text, body, key: runKey, result: null });
+    const fail = (message, recoveredDraft) => {
+      requestText.current = null;
+      setHistory((old) => old.filter((entry) => entry !== text));
+      retryOperation.current = { kind: "score", text, restoreDraft: recoveredDraft, generation: id };
+      setError(message); setDraft(recoveredDraft); setRun(null);
+    };
     try {
       const answer = await postJson("/api/intents/playground", body);
       if (generation.current !== id) return false; // Reset, mode change or a newer run owns this screen.
@@ -211,12 +231,11 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
           return replaced.filter((entry, index) => entry !== replaced[index - 1]);
         });
       } else {
-        requestText.current = null;
-        setError(answer.body.message || answer.body.detail || answer.body.error || "The run failed."); setDraft(retryText.current.restoreDraft); setRun(null);
+        fail(answer.body.message || answer.body.detail || answer.body.error || "The run failed.", restoreDraft ?? text);
       }
       return answer.ok;
     } catch {
-      if (generation.current === id) { requestText.current = null; setError("The run could not reach this lab. Your draft has been restored; no verdict was produced."); setDraft(retryText.current.restoreDraft); setRun(null); }
+      if (generation.current === id) fail("The run could not reach this lab. Your draft has been restored; no verdict was produced.", restoreDraft ?? text);
       return false;
     } finally {
       if (generation.current === id) { busyRef.current = false; setBusy(false); }
@@ -245,18 +264,30 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
     generation.current += 1; busyRef.current = false;
     requestText.current = null;
     preservedDraft.current = null;
+    retryOperation.current = null;
     setMode(next); setBusy(false); setRun(null); setError(null); setNotice(null); setDraft("");
     state.current = { ...state.current, mode: next };
   };
-  const addBulk = async () => {
-    if (busyRef.current || reconciling || !active) return;
+  const addBulk = async (retry = false) => {
+    if (retry) {
+      const pending = retryOperation.current;
+      if (!pending || pending.kind !== "add" || pending.generation !== generation.current) return false;
+      retryOperation.current = null;
+    }
+    if (busyRef.current || reconciling || !active) return false;
     const id = ++generation.current;
+    retryOperation.current = null;
     const { config: currentConfig, ticked: application, own: ownSelection, ownIds: agent } = state.current;
+    const scoreTextForRescore = requestText.current;
     busyRef.current = true; setBusy(true); setNotice(null); setError(null);
     try {
       const answer = await putJson("/api/customer-intent", currentConfig.bulkCancellation).catch(() => null);
-      if (generation.current !== id) return; // Reset, mode change or a newer run owns this screen.
-      if (!answer?.ok) { setError(answer?.body?.message || answer?.body?.detail || answer?.body?.error || "The custom intent could not be added."); return; }
+      if (generation.current !== id) return false; // Reset, mode change or a newer run owns this screen.
+      if (!answer?.ok) {
+        retryOperation.current = { kind: "add", generation: id };
+        setError(answer?.body?.message || answer?.body?.detail || answer?.body?.error || "The custom intent could not be added.");
+        return false;
+      }
       const nextConfig = { ...currentConfig, catalogue: [...currentConfig.catalogue.filter((row) => row.name !== currentConfig.bulkCancellation.name), currentConfig.bulkCancellation] };
       setConfig(nextConfig);
       state.current = { ...state.current, config: nextConfig };
@@ -265,8 +296,13 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
       setTicked(next); setOwnIds(nextOwnIds);
       state.current = { ...state.current, ticked: next, ownIds: nextOwnIds };
       setNotice(`bulk_cancellation added to the existing workspace custom-intent path and ticked in the ${ownSelection ? "agent" : "application"} selection. Score the cancellation to see the change.`);
+      return true;
     } finally {
-      if (generation.current === id) { busyRef.current = false; setBusy(false); }
+      if (generation.current === id) {
+        // A catalogue mutation neither publishes Score text nor changes the completed run it describes.
+        requestText.current = runRef.current?.result ? runRef.current.text : scoreTextForRescore;
+        busyRef.current = false; setBusy(false);
+      }
     }
   };
   const step = nextConsoleStep({ hops: run?.result?.hops || [], live });
@@ -291,7 +327,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
     {own && <button type="button" className="chip" aria-label="Select no agent intents" aria-disabled={busy || reconciling} onClick={() => { if (!busy && !reconciling) changeInheritance({ inherit: false, own: true, ownIds: [] }); }}>Agent selects no intents (empty list = no intent)</button>}
     <SelectionList title="Application intents" ids={ticked} intents={config?.catalogue || []} onChange={(next) => changeSelection(next)} disabled={busy || reconciling} />
     {own && <SelectionList title="Agent intents" ids={ownIds ?? ticked} intents={config?.catalogue || []} onChange={(next) => changeSelection(next, true)} agent disabled={busy || reconciling} />}
-    <button type="button" className="chip" onClick={addBulk} disabled={busy || reconciling || !active || config?.catalogue.some((row) => row.name === "bulk_cancellation")}>Add bulk_cancellation</button>
+    <button type="button" className="chip" onClick={() => { void addBulk(); }} disabled={busy || reconciling || !active || config?.catalogue.some((row) => row.name === "bulk_cancellation")}>Add bulk_cancellation</button>
     <button type="button" className="chip" onClick={() => rescore({})} aria-disabled={!run || busy || reconciling || !active}>Score the last request</button>
     {notice && <div role="dialog" aria-label="bulk_cancellation added" className="intent-notice"><p>{notice}</p><button type="button" className="chip" onClick={() => { const preset = config.presets.find((p) => p.id === "bulk_cancel"); setDraft(preset.text); void submit(preset.text); }}>Score the cancellation</button><button type="button" className="chip" onClick={() => setNotice(null)}>Dismiss</button></div>}
   </div>;
@@ -308,7 +344,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
         turns={run ? [{ id: run.key, you: result ? run.displayText : run.text, working: busy || !result, text: result?.summary, steps: live.shown }] : []}
         composer={{ kind: "chat", multiLine: true, value: draft, onChange: setDraft, onSubmit: () => submit(draft), running: busy || reconciling, maxLength: 2000, placeholder: "Ask a PingAir passenger-service request", history, step: { disabled: !step, onStep: () => { if (step) live.stepForward(); }, title: "Reveal one recorded evidence entry; sends nothing" }, suggestions: { items: config.presets } }} panel={panels} />}
       layoutProps={{ evidence }} details={(slot) => <main id="main" className="intent-details">{slot}<div className="intent-details__content"><ScoreEvidence result={result} /><Compare body={compareBody} disabled={busy || reconciling} resetKey={`${active}:${resetN}:${catalogueRevision}`} reconciling={reconciling} /></div></main>}
-      overlays={<>{error && <div className="intent-error" role="alert">{error}<button type="button" onClick={() => { if (retryText.current) { const retry = retryText.current; preservedDraft.current = retry.restoreDraft; void submit(retry.text, { retry: true }); } }}>Retry</button></div>}<ModeModal mode={mode} suppress={!active || modeNoticeSeen} storageKey="ipb-playground-mode" lines={{ mock: "MOCK: offline recorded scores; free text uses the labelled word-overlap stand-in. This is a lab comparison, never a gateway decision.", real: "REAL: scores come from your owner-configured local encoder with a five-second timeout. No tenant or gateway is called; failures never fall back to Mock." }} /></>}
+      overlays={<>{error && <div className="intent-error" role="alert">{error}<button type="button" onClick={() => { const retry = retryOperation.current; if (!retry) return; if (retry.kind === "add") void addBulk(true); else if (retry.kind === "score" && active && !reconciling) { preservedDraft.current = retry.restoreDraft; void submit(retry.text, { retry: true }); } }}>Retry</button></div>}<ModeModal mode={mode} suppress={!active || modeNoticeSeen} storageKey="ipb-playground-mode" lines={{ mock: "MOCK: offline recorded scores; free text uses the labelled word-overlap stand-in. This is a lab comparison, never a gateway decision.", real: "REAL: scores come from your owner-configured local encoder with a five-second timeout. No tenant or gateway is called; failures never fall back to Mock." }} /></>}
     />
   </div>;
 }

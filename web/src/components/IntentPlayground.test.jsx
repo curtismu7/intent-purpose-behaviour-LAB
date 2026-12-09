@@ -228,6 +228,31 @@ describe("PingAir intent playground", () => {
     await waitFor(() => expect(screen.getByTestId("composer-send").getAttribute("aria-disabled")).not.toBe("true"));
   });
 
+  it.each([
+    ["server failure", false],
+    ["network failure", true],
+  ])("a failed Score cannot recover raw input through ArrowUp history (%s)", async (_case, networkFailure) => {
+    globalThis.fetch = vi.fn(async (url, init = {}) => {
+      if (url === "/api/intents/playground" && init.method !== "POST") return response(cfg);
+      if (init.method === "POST") {
+        if (networkFailure) throw new Error("offline");
+        return response({ error: "encoder_unreachable", message: "The local encoder is unreachable." }, 502);
+      }
+      return response({}, 404);
+    });
+    const user = userEvent.setup(); renderPage();
+    const editor = await screen.findByTestId("composer-input");
+    const secret = "password=CorrectHorse123";
+    await user.type(editor, secret); await user.click(screen.getByTestId("composer-send"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(networkFailure ? "could not reach this lab" : "The local encoder is unreachable.");
+    await waitFor(() => expect(screen.getByTestId("composer-send")).not.toHaveAttribute("aria-disabled", "true"));
+    await user.clear(editor); // The failed request restores its draft; clearing it isolates ArrowUp recall.
+    fireEvent.keyDown(editor, { key: "ArrowUp" });
+    expect(editor.value).toBe("");
+    expect(editor.value).not.toContain(secret);
+    expect(globalThis.__ipbAgentProps.composer.history).toEqual([]);
+  });
+
   it("keeps the draft after a failed run, shows no verdict and offers an explicit retry", async () => {
     globalThis.fetch = vi.fn(async (url, init = {}) => init.method === "POST" ? response({ error: "encoder_unreachable", message: "The local encoder is unreachable." }, 502) : response({ ...cfg, realAvailable: true }));
     const user = userEvent.setup(); renderPage();
@@ -260,6 +285,113 @@ describe("PingAir intent playground", () => {
     expect(requests).toHaveLength(0);
     globalThis.fetch.mock.calls.filter(([url, init]) => url === "/api/intents/playground" && init.method === "POST").forEach(([, init]) => requests.push(JSON.parse(init.body)));
     expect(requests.map((body) => body.text)).toEqual([presets[1].text, presets[1].text]);
+  });
+
+  it("Retry repeats a failed bulk add before any Score", async () => {
+    const adds = []; let attempts = 0;
+    globalThis.fetch = vi.fn(async (url, init = {}) => {
+      if (url === "/api/intents/playground" && init.method !== "POST") return response(cfg);
+      if (url === "/api/customer-intent" && init.method === "PUT") {
+        attempts += 1;
+        if (attempts === 1) throw new Error("offline");
+        adds.push(JSON.parse(init.body)); return response({ saved: "bulk_cancellation", intents: [bulk] });
+      }
+      return response({}, 404);
+    });
+    const user = userEvent.setup(); renderPage();
+    await user.click(await screen.findByRole("button", { name: "Add bulk_cancellation" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The custom intent could not be added.");
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("dialog", { name: "bulk_cancellation added" })).toBeTruthy();
+    expect(adds).toEqual([bulk]);
+    expect(requests).toEqual([]);
+    expect(globalThis.fetch.mock.calls.filter(([url, init]) => url === "/api/customer-intent" && init.method === "PUT")).toHaveLength(2);
+  });
+
+  it("Retry repeats a failed bulk add instead of an earlier Score", async () => {
+    const adds = []; let failAdd = true;
+    globalThis.fetch = vi.fn(async (url, init = {}) => {
+      if (url === "/api/intents/playground" && init.method !== "POST") return response(cfg);
+      if (url === "/api/intents/playground" && init.method === "POST") {
+        const body = JSON.parse(init.body); requests.push(body); return response(result(body.text, body.intentIds));
+      }
+      if (url === "/api/customer-intent" && init.method === "PUT") {
+        if (failAdd) return response({ message: "The custom intent could not be added." }, 502);
+        adds.push(JSON.parse(init.body)); return response({ saved: "bulk_cancellation", intents: [bulk] });
+      }
+      return response({}, 404);
+    });
+    const user = userEvent.setup(); renderPage(); await sendPreset(user, "own_booking");
+    await user.click(screen.getByRole("button", { name: "Add bulk_cancellation" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The custom intent could not be added.");
+    failAdd = false;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("dialog", { name: "bulk_cancellation added" })).toBeTruthy();
+    expect(requests).toHaveLength(1);
+    expect(adds).toEqual([bulk]);
+    fireEvent.change(await screen.findByLabelText("Lab threshold"), { target: { value: "0.61" } });
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1].text).toBe(presets.find((preset) => preset.id === "own_booking").text);
+  });
+
+  it("Reset and a mode change invalidate their outstanding operation retries", async () => {
+    globalThis.fetch = vi.fn(async (url, init = {}) => {
+      if (url === "/api/intents/playground" && init.method !== "POST") return response({ ...cfg, realAvailable: true });
+      if (url === "/api/customer-intent" && init.method === "PUT") return response({ message: "Add failed." }, 502);
+      if (init.method === "POST") return response({ message: "Score failed." }, 502);
+      return response({}, 404);
+    });
+    const user = userEvent.setup(); renderPage();
+    await user.click(await screen.findByRole("button", { name: "Add bulk_cancellation" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Add failed.");
+    await user.click(screen.getByTestId("reset"));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(globalThis.fetch.mock.calls.filter(([url, init]) => url === "/api/customer-intent" && init.method === "PUT")).toHaveLength(1);
+    await user.selectOptions(screen.getByLabelText("Playground scoring mode"), "real");
+    await user.click(screen.getByTestId("console-prompt-own_booking"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Score failed.");
+    await user.click(screen.getByTestId("mode-mock"));
+    expect(screen.getByTestId("composer-input")).toHaveValue("");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(globalThis.fetch.mock.calls.filter(([url, init]) => url === "/api/intents/playground" && init.method === "POST")).toHaveLength(1);
+  });
+
+  it("the latest failed operation replaces an older Retry rather than mixing Score and Add", async () => {
+    globalThis.fetch = vi.fn(async (url, init = {}) => {
+      if (url === "/api/intents/playground" && init.method !== "POST") return response(cfg);
+      if (url === "/api/customer-intent" && init.method === "PUT") return response({ message: "Add failed." }, 502);
+      if (init.method === "POST") return response({ message: "Score failed." }, 502);
+      return response({}, 404);
+    });
+    const user = userEvent.setup(); renderPage();
+    await user.click(await screen.findByRole("button", { name: "Add bulk_cancellation" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Add failed.");
+    await user.click(screen.getByTestId("console-prompt-own_booking"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Score failed.");
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(globalThis.fetch.mock.calls.filter(([url, init]) => url === "/api/intents/playground" && init.method === "POST")).toHaveLength(2));
+    expect(globalThis.fetch.mock.calls.filter(([url, init]) => url === "/api/customer-intent" && init.method === "PUT")).toHaveLength(1);
+  });
+
+  it("a failed Score retries its raw original privately without publishing it to history", async () => {
+    globalThis.fetch = vi.fn(async (url, init = {}) => {
+      if (url === "/api/intents/playground" && init.method !== "POST") return response(cfg);
+      if (init.method === "POST") {
+        const body = JSON.parse(init.body); requests.push(body);
+        return requests.length === 1 ? response({ message: "The run could not reach this lab." }, 502) : response(result(body.text.replace("CorrectHorse123", "[masked]"), body.intentIds));
+      }
+      return response({}, 404);
+    });
+    const user = userEvent.setup(); renderPage();
+    const editor = await screen.findByTestId("composer-input");
+    await user.type(editor, "password=CorrectHorse123"); await user.click(screen.getByTestId("composer-send"));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(globalThis.__ipbAgentProps.composer.history).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("password=[masked]")).toBeTruthy();
+    expect(requests.map((body) => body.text)).toEqual(["password=CorrectHorse123", "password=CorrectHorse123"]);
+    expect(globalThis.__ipbAgentProps.composer.history).toEqual(["password=[masked]"]);
+    expect(within(document.querySelector(".agentcol")).queryByText(/CorrectHorse123/)).toBeNull();
   });
 
   it("a pending bulk add is exclusive and its late response cannot undo Reset", async () => {
