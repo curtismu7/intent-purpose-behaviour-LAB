@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
 import { createApp, startHttpServer } from '../src/app.js';
-import { PRESETS, STARTING_SELECTION, scorePlayground, comparePlayground } from '../src/intentPlayground.js';
+import { PRESETS, STARTING_SELECTION, scorePlayground, comparePlayground, runPlayground } from '../src/intentPlayground.js';
 
 const H = { 'content-type': 'application/json', 'x-workspace': 'w-playground' };
 const slash = (url) => url.endsWith('/') ? url : `${url}/`;
@@ -326,6 +326,39 @@ test('Real encoder timeout is named and returns no verdict', async () => {
     assert.equal(body.verdict, undefined);
     assert.equal(body.source, undefined);
   } finally { server.close(); }
+});
+
+test('raw-score ranking follows the raw threshold even when displayed scores tie', async () => {
+  const customIntents = [
+    { name: 'lower_acting', acts: true, exemplars: ['lower'], twins: [], patterns: [], description: '', floor: 0 },
+    { name: 'higher_ordinary', acts: false, exemplars: ['higher'], twins: [], patterns: [], description: '', floor: 0 },
+  ];
+  const encoder = async (_text, intents) => ({ model: 'test-encoder', scores: Object.fromEntries(intents.map(({ name }) => [name, name === 'lower_acting' ? .59996 : name === 'higher_ordinary' ? .60004 : 0])) });
+  const nearTie = await comparePlayground({ body: { mode: 'real', intentIds: ['lower_acting', 'higher_ordinary'] }, customIntents, encoder, env: { IPB_INTENT_ENCODER_URL: 'http://127.0.0.1:8771' } });
+  for (const row of nearTie.rows) {
+    assert.deepEqual(row.selected.evidence.map(({ id, score, above }) => ({ id, score, above })), [
+      { id: 'higher_ordinary', score: .6, above: true },
+      { id: 'lower_acting', score: .6, above: false },
+    ]);
+    assert.equal(row.selected.verdict, 'ordinary work');
+    assert.equal(row.selected.margin, 0);
+    assert.equal(row.selected.evidence[0].id, row.catalogue.evidence[0].id);
+    assert.equal(row.selected.evidence[1].id, row.catalogue.evidence[1].id);
+    assert.deepEqual(row.selected.evidence.map(({ id, score, above }) => ({ id, score, above })), row.catalogue.evidence.slice(0, 2).map(({ id, score, above }) => ({ id, score, above })));
+  }
+  const belowThresholder = async (_text, intents) => ({ model: 'test-encoder', scores: Object.fromEntries(intents.map(({ name }) => [name, name === 'lower_acting' ? .6 : name === 'higher_ordinary' ? .59996 : .01])) });
+  const straddling = await comparePlayground({ body: { mode: 'real', intentIds: ['lower_acting', 'higher_ordinary'] }, customIntents, encoder: belowThresholder, env: { IPB_INTENT_ENCODER_URL: 'http://127.0.0.1:8771' } });
+  for (const row of straddling.rows) {
+    assert.equal(row.selected.evidence[0].id, 'lower_acting');
+    assert.equal(row.selected.evidence[1].score, .6);
+    assert.equal(row.selected.evidence[1].above, false);
+    assert.equal(row.selected.effectiveWinner, 'lower_acting');
+    assert.equal(row.selected.effectiveRunnerUp, 'higher_ordinary');
+    assert.equal(row.selected.margin, 0);
+  }
+  const direct = await runPlayground({ body: { mode: 'real', text: 'plain unclassified alpha vocabulary', intentIds: ['lower_acting', 'higher_ordinary'] }, customIntents, encoder: belowThresholder, env: { IPB_INTENT_ENCODER_URL: 'http://127.0.0.1:8771' } });
+  assert.equal(direct.verdict, 'a policy on this intent would act');
+  assert.equal(direct.evidence[1].above, false);
 });
 
 test('Real with the encoder unset is locked with a reason', async () => {

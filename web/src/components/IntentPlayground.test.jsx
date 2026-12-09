@@ -333,8 +333,13 @@ describe("PingAir intent playground", () => {
 
   it("invalidates Compare on input changes, ignores a superseded response and clears it on Reset", async () => {
     const comparisons = [];
+    let holdReload = false;
+    let resolveReload;
     globalThis.fetch = vi.fn(async (url, init = {}) => {
-      if (url === "/api/intents/playground" && init.method !== "POST") return response(cfg);
+      if (url === "/api/intents/playground" && init.method !== "POST") {
+        if (holdReload) return new Promise((resolve) => { resolveReload = () => resolve(response({ ...cfg, realAvailable: true })); });
+        return response(cfg);
+      }
       if (url === "/api/intents/playground/compare") {
         const body = JSON.parse(init.body);
         return new Promise((resolve) => comparisons.push({ body, resolve: () => resolve(response({ mode: "mock", rows: [], differences: [], wholeCatalogueExample: null })) }));
@@ -352,8 +357,73 @@ describe("PingAir intent playground", () => {
     fireEvent.change(screen.getByLabelText("Lab threshold"), { target: { value: "0.5" } });
     await act(async () => comparisons[0].resolve());
     expect(screen.queryByTestId("compare-results")).toBeNull();
+    holdReload = true;
     await user.click(screen.getByTestId("reset"));
     expect(screen.queryByTestId("compare-results")).toBeNull();
+    await waitFor(() => expect(screen.getByLabelText("use its own intent selection")).toBeDisabled());
+    expect(screen.getByRole("button", { name: "Add bulk_cancellation" })).toBeDisabled();
+    await user.click(screen.getByTestId("mode-real"));
+    expect(screen.getByTestId("mode-mock")).toHaveAttribute("aria-pressed", "true");
+    await act(async () => resolveReload());
+    await waitFor(() => expect(screen.getByLabelText("use its own intent selection")).toBeEnabled());
+  });
+
+  it("clears hidden evidence immediately and ignores pending Score and Compare responses before reconciliation", async () => {
+    const pendingScores = []; const pendingCompares = [];
+    globalThis.fetch = vi.fn(async (url, init = {}) => {
+      if (url === "/api/intents/playground" && init.method !== "POST") return response(cfg);
+      if (url === "/api/intents/playground" && init.method === "POST") return new Promise((resolve) => pendingScores.push(() => resolve(response(result("old hidden run", ["self_service"])))));
+      if (url === "/api/intents/playground/compare") return new Promise((resolve) => pendingCompares.push(() => resolve(response({ mode: "mock", rows: [{ id: "old", text: "old hidden Compare", selected: result("old", []), catalogue: result("old", []), differs: false }], differences: [], wholeCatalogueExample: null }))));
+      return response({}, 404);
+    });
+    const user = userEvent.setup(); const page = renderPage();
+    await user.click(await screen.findByTestId("console-prompt-own_booking"));
+    await waitFor(() => expect(pendingScores).toHaveLength(1));
+    await act(async () => pendingScores.shift()());
+    await screen.findByText(/old hidden run/);
+    await user.click(screen.getByRole("button", { name: "Show details" }));
+    await user.click(screen.getByRole("button", { name: "Compare" }));
+    await waitFor(() => expect(pendingCompares).toHaveLength(1));
+    await user.click(screen.getByRole("button", { name: "Console view" }));
+    await user.click(screen.getByTestId("console-prompt-own_booking"));
+    await waitFor(() => expect(pendingScores).toHaveLength(1));
+    await user.click(screen.getByRole("button", { name: "Show details" }));
+    expect(screen.queryByText(/old hidden run/)).toBeNull();
+    page.rerender(<IntentPlayground onReset={() => {}} active={false} />);
+    page.rerender(<IntentPlayground onReset={() => {}} active />);
+    expect(screen.queryByTestId("compare-results")).toBeNull();
+    await act(async () => { pendingScores[0](); pendingCompares[0](); });
+    expect(screen.queryByText(/old hidden run/)).toBeNull();
+    expect(screen.queryByTestId("compare-results")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Compare" }));
+    await waitFor(() => expect(pendingCompares).toHaveLength(2));
+    await act(async () => pendingCompares[1]());
+    expect(await screen.findByTestId("compare-results")).toBeTruthy();
+  });
+
+  it("fully resets hidden draft, inheritance, history and late scoring from the external reset signal", async () => {
+    let resolveScore;
+    globalThis.fetch = vi.fn(async (url, init = {}) => {
+      if (url === "/api/intents/playground" && init.method !== "POST") return new Promise((resolve) => setTimeout(() => resolve(response(cfg)), 20));
+      if (url === "/api/intents/playground" && init.method === "POST") return new Promise((resolve) => { resolveScore = () => resolve(response(result("obsolete hidden run", ["self_service"]))); });
+      return response({}, 404);
+    });
+    const user = userEvent.setup(); const page = renderPage();
+    await user.click(await screen.findByLabelText("Inherit the application selection"));
+    await user.click(screen.getByTestId("console-prompt-own_booking"));
+    await waitFor(() => expect(resolveScore).toBeTypeOf("function"));
+    expect(screen.getByTestId("console-prompt-own_booking")).toHaveAttribute("aria-pressed", "true");
+    page.rerender(<IntentPlayground onReset={() => {}} active={false} resetSignal={0} />);
+    await user.type(screen.getByTestId("composer-input"), "obsolete hidden draft");
+    page.rerender(<IntentPlayground onReset={() => {}} active={false} resetSignal={1} />);
+    page.rerender(<IntentPlayground onReset={() => {}} active resetSignal={1} />);
+    expect(screen.getByLabelText("use its own intent selection")).toBeDisabled();
+    await act(async () => resolveScore());
+    expect(await screen.findByTestId("composer-input")).toHaveValue("");
+    expect(screen.getByTestId("console-prompt-own_booking")).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByLabelText("Inherit the application selection")).not.toBeChecked();
+    expect(screen.queryByText(/obsolete hidden run/)).toBeNull();
+    expect(await screen.findByLabelText("Tick self_service")).toBeChecked();
   });
 
   it("lists an excluded intent above the effective pattern winner, even below the top similarity score", async () => {

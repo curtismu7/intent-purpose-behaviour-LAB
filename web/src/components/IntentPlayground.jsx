@@ -40,12 +40,12 @@ function ScoreEvidence({ result }) {
   </section>;
 }
 
-function Compare({ body, disabled, resetKey }) {
+function Compare({ body, disabled, resetKey, reconciling }) {
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
-  const fingerprint = JSON.stringify({ body, resetKey });
+  const fingerprint = JSON.stringify({ body, resetKey, reconciling });
   const compare = async () => {
     if (busy || disabled) return;
     const id = ++generation.current;
@@ -62,7 +62,7 @@ function Compare({ body, disabled, resetKey }) {
     generation.current += 1;
     setResult(null); setError(null); setBusy(false);
   }, [fingerprint]);
-  return <section className="intent-compare panel" aria-label="Compare the current selection with all 25 intents">
+  return !reconciling && <section className="intent-compare panel" aria-label="Compare the current selection with all 25 intents">
     <h2>Compare selections</h2>
     <button type="button" className="btn btn--primary" onClick={compare} aria-disabled={disabled || busy}>{busy ? "Comparing…" : "Compare"}</button>
     <span className="muted"> Every preset against the current selection and all 25 built-ins. No tenant or gateway call.</span>
@@ -75,7 +75,7 @@ function SelectionList({ title, ids, intents, onChange, agent = false, disabled 
   return <fieldset className="intent-selection" disabled={disabled}><legend>{title} ({ids.length})</legend><div className="intent-list">{intents.map((intent) => <label className="inline" key={intent.name}><input type="checkbox" aria-label={`${agent ? "Agent " : "Tick "}${intent.name}`} checked={ids.includes(intent.name)} onChange={() => onChange(ids.includes(intent.name) ? ids.filter((id) => id !== intent.name) : [...ids, intent.name])} /><code>{intent.name}</code><span className="muted">{intent.acts ? "Acting" : "non-acting"}</span></label>)}</div></fieldset>;
 }
 
-export default function IntentPlayground({ active = true, onBack, onReset, modeNoticeSeen = false }) {
+export default function IntentPlayground({ active = true, onBack, onReset, resetSignal = 0, modeNoticeSeen = false }) {
   const [config, setConfig] = useState(null);
   const [draft, setDraft] = useState("");
   const [mode, setMode] = useState("mock");
@@ -104,6 +104,18 @@ export default function IntentPlayground({ active = true, onBack, onReset, modeN
   state.current = current;
   runRef.current = run;
 
+  // Leaving the playground immediately invalidates all catalogue-dependent evidence.
+  // Returning clears it again and prevents new runs until reconciliation succeeds.
+  const [reconciling, setReconciling] = useState(false);
+  const reconciliationPending = useRef(false);
+  const seenReset = useRef(resetSignal);
+  const activeRef = useRef(active);
+  const clearEvidence = useCallback(() => {
+    generation.current += 1; busyRef.current = false;
+    preservedDraft.current = null;
+    setBusy(false); setRun(null); setError(null); setNotice(null);
+    setCatalogueRevision((revision) => revision + 1);
+  }, []);
   const load = useCallback(async ({ restoreDefaults = false } = {}) => {
     const id = ++catalogueGeneration.current;
     try {
@@ -116,21 +128,44 @@ export default function IntentPlayground({ active = true, onBack, onReset, modeN
       setConfig(cfg); setTicked(selected); setOwnIds(ownSelected);
       if (first) setThreshold(cfg.threshold);
       state.current = { ...state.current, config: cfg, ticked: selected, ownIds: ownSelected };
-      if (!first) {
-        generation.current += 1; busyRef.current = false; setBusy(false);
-        setCatalogueRevision((revision) => revision + 1);
-        setRun(null); setError(null); setNotice(null);
-      }
+      if (!first) clearEvidence();
+      reconciliationPending.current = false;
+      setReconciling(false);
       setLoadError(null);
     } catch (e) { if (mounted.current && catalogueGeneration.current === id) setLoadError(e.message); }
-  }, []);
+  }, [clearEvidence]);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; catalogueGeneration.current += 1; };
   }, []);
-  // Keep the first mount's eager load for Reset, and reconcile the catalogue
-  // again after a hidden playground becomes the active secondary-page tab.
-  useEffect(() => { if (active || !state.current.config) void load(); }, [active, load]);
+  const reset = useCallback(async ({ reload = true, notify = true } = {}) => {
+    generation.current += 1; busyRef.current = false;
+    reconciliationPending.current = true;
+    setReconciling(true);
+    preservedDraft.current = null;
+    setBusy(false); setRun(null); setDraft(""); setHistory([]); setError(null); setNotice(null); setInherit(false); setOwn(false); setOwnIds(null); setResetN((n) => n + 1);
+    state.current = { ...state.current, inherit: false, own: false, ownIds: null };
+    // Parent Reset returns the signal it publishes, so self-Reset marks that signal handled first.
+    if (notify && onReset) {
+      const signal = await onReset();
+      if (Number.isSafeInteger(signal)) seenReset.current = signal;
+    }
+    if (reload) await load({ restoreDefaults: true });
+  }, [onReset, load]);
+  useEffect(() => {
+    if (seenReset.current !== resetSignal) void reset({ notify: false });
+  }, [resetSignal, reset]);
+  // Keep the first mount's eager load, but reconcile every return before a new run.
+  useEffect(() => {
+    if (!active && activeRef.current) clearEvidence(); // synchronous before passive effects: no hidden stale interval
+    activeRef.current = active;
+    if (active && state.current.config) {
+      clearEvidence();
+      reconciliationPending.current = true;
+      setReconciling(true);
+    }
+    if (active || !state.current.config) void load();
+  }, [active, load, clearEvidence]);
 
   const live = useRevealedHops({ hops: run?.result?.hops || [], runKey: run?.key || "" });
   const submit = useCallback(async (text, override = null) => {
@@ -185,14 +220,14 @@ export default function IntentPlayground({ active = true, onBack, onReset, modeN
     const next = Number(value); setThreshold(next); state.current = { ...state.current, threshold: next }; rescore({ threshold: next });
   };
   const changeMode = (next) => {
-    if (busyRef.current) return; // the TopMenu mode buttons do not own a busy prop
+     if (busyRef.current || reconciling || !active) return; // the TopMenu mode buttons do not own a busy prop
     generation.current += 1; busyRef.current = false;
     preservedDraft.current = null;
     setMode(next); setBusy(false); setRun(null); setError(null); setNotice(null); setDraft("");
     state.current = { ...state.current, mode: next };
   };
   const addBulk = async () => {
-    if (busyRef.current) return;
+    if (busyRef.current || reconciling || !active) return;
     const id = ++generation.current;
     const { config: currentConfig, ticked: application, own: ownSelection, ownIds: agent } = state.current;
     busyRef.current = true; setBusy(true); setNotice(null); setError(null);
@@ -212,46 +247,41 @@ export default function IntentPlayground({ active = true, onBack, onReset, modeN
       if (generation.current === id) { busyRef.current = false; setBusy(false); }
     }
   };
-  const reset = useCallback(async () => {
-    generation.current += 1; busyRef.current = false;
-    preservedDraft.current = null;
-    setBusy(false); setRun(null); setDraft(""); setHistory([]); setError(null); setNotice(null); setInherit(false); setOwn(false); setOwnIds(null); setResetN((n) => n + 1);
-    state.current = { ...state.current, inherit: false, own: false, ownIds: null };
-    if (onReset) await onReset();
-    await load({ restoreDefaults: true });
-  }, [onReset, load]);
   const step = nextConsoleStep({ hops: run?.result?.hops || [], live });
   const result = run?.result;
-  const compareBody = inherit || own
-    ? { applicationIntentIds: ticked, agentIntentIds: own ? ownIds ?? ticked : ticked, useOwnIntentSelection: own, threshold, mode }
-    : { intentIds: ticked, threshold, mode };
+  const compareBody = {
+    ...(inherit || own
+      ? { applicationIntentIds: ticked, agentIntentIds: own ? ownIds ?? ticked : ticked, useOwnIntentSelection: own }
+      : { intentIds: ticked }),
+    threshold, mode,
+  };
   const panels = <div className="intent-controls">
     <div className="intent-mode"><strong>{mode === "real" ? "REAL · local encoder" : "MOCK · recorded encoder scores"}</strong><p className="muted">Playground mode is separate from the existing tabs' Mock / Live engine. Both playground modes compare intents in this lab; neither is a gateway decision.</p></div>
-    <label><span>Playground scoring mode</span><select aria-label="Playground scoring mode" value={mode} disabled={busy} onChange={(e) => changeMode(e.target.value)}><option value="mock">Mock · offline / recorded</option><option value="real" disabled={!config?.realAvailable}>Real · bundled local encoder</option></select></label>
+    <label><span>Playground scoring mode</span><select aria-label="Playground scoring mode" value={mode} disabled={busy || reconciling} onChange={(e) => changeMode(e.target.value)}><option value="mock">Mock · offline / recorded</option><option value="real" disabled={!config?.realAvailable}>Real · bundled local encoder</option></select></label>
     {mode === "real" && <p className="muted">Real calls the owner-configured local encoder only. No recorded Mock scores are substituted.</p>}
-    <label>Lab threshold (0.60 default; not the built-in floor)<input type="range" min="0" max="1" step="0.01" value={threshold} aria-label="Lab threshold" disabled={busy} onChange={(e) => adjustThreshold(e.target.value)} /><output>{threshold.toFixed(2)}</output></label>
-    <label className="inline"><input type="checkbox" checked={inherit} aria-label="Inherit the application selection" disabled={busy} onChange={(e) => changeInheritance({ inherit: e.target.checked, own: e.target.checked ? false : own })} />Inherit the application's intent selection</label>
-    <label className="inline"><input type="checkbox" checked={own} aria-label="use its own intent selection" disabled={busy} onChange={(e) => changeInheritance({ inherit: e.target.checked ? false : inherit, own: e.target.checked, ownIds: ticked })} />use its own intent selection</label>
-    {own && <button type="button" className="chip" aria-label="Select no agent intents" aria-disabled={busy} onClick={() => { if (!busy) changeInheritance({ inherit: false, own: true, ownIds: [] }); }}>Agent selects no intents (empty list = no intent)</button>}
-    <SelectionList title="Application intents" ids={ticked} intents={config?.catalogue || []} onChange={(next) => changeSelection(next)} disabled={busy} />
-    {own && <SelectionList title="Agent intents" ids={ownIds ?? ticked} intents={config?.catalogue || []} onChange={(next) => changeSelection(next, true)} agent disabled={busy} />}
-    <button type="button" className="chip" onClick={addBulk} disabled={busy || config?.catalogue.some((row) => row.name === "bulk_cancellation")}>Add bulk_cancellation</button>
-    <button type="button" className="chip" onClick={() => rescore({})} aria-disabled={!run || busy}>Score the last request</button>
+    <label>Lab threshold (0.60 default; not the built-in floor)<input type="range" min="0" max="1" step="0.01" value={threshold} aria-label="Lab threshold" disabled={busy || reconciling} onChange={(e) => adjustThreshold(e.target.value)} /><output>{threshold.toFixed(2)}</output></label>
+    <label className="inline"><input type="checkbox" checked={inherit} aria-label="Inherit the application selection" disabled={busy || reconciling} onChange={(e) => changeInheritance({ inherit: e.target.checked, own: e.target.checked ? false : own })} />Inherit the application's intent selection</label>
+    <label className="inline"><input type="checkbox" checked={own} aria-label="use its own intent selection" disabled={busy || reconciling} onChange={(e) => changeInheritance({ inherit: e.target.checked ? false : inherit, own: e.target.checked, ownIds: ticked })} />use its own intent selection</label>
+    {own && <button type="button" className="chip" aria-label="Select no agent intents" aria-disabled={busy || reconciling} onClick={() => { if (!busy && !reconciling) changeInheritance({ inherit: false, own: true, ownIds: [] }); }}>Agent selects no intents (empty list = no intent)</button>}
+    <SelectionList title="Application intents" ids={ticked} intents={config?.catalogue || []} onChange={(next) => changeSelection(next)} disabled={busy || reconciling} />
+    {own && <SelectionList title="Agent intents" ids={ownIds ?? ticked} intents={config?.catalogue || []} onChange={(next) => changeSelection(next, true)} agent disabled={busy || reconciling} />}
+    <button type="button" className="chip" onClick={addBulk} disabled={busy || reconciling || !active || config?.catalogue.some((row) => row.name === "bulk_cancellation")}>Add bulk_cancellation</button>
+    <button type="button" className="chip" onClick={() => rescore({})} aria-disabled={!run || busy || reconciling || !active}>Score the last request</button>
     {notice && <div role="dialog" aria-label="bulk_cancellation added" className="intent-notice"><p>{notice}</p><button type="button" className="chip" onClick={() => { const preset = config.presets.find((p) => p.id === "bulk_cancel"); setDraft(preset.text); void submit(preset.text); }}>Score the cancellation</button><button type="button" className="chip" onClick={() => setNotice(null)}>Dismiss</button></div>}
   </div>;
   if (loadError) return <p className="app-error" role="alert">Could not load the intent playground ({loadError}). <button type="button" onClick={load}>Try again</button></p>;
   if (!config) return <p className="muted">Loading the intent playground…</p>;
   const evidence = <><EvidenceColumn JsonView={Json} working={busy || live.playing} hops={run?.result?.hops || []} shown={live.shown} started={Boolean(run)} selected={null} onSelect={() => {}} onCloseDetail={() => {}} runKey={run?.key} onReplay={live.replay} saveTurns={[]} flowControls={live} onSkip={live.skip} decision={null} real={mode === "real"} starterCast={[{ id: "browser", label: "You" }, { id: "encoder", label: mode === "real" ? "Local encoder" : "Recorded scores" }]} /></>;
   return <div className="intent-playground" data-active={active}>
-    <ConsoleViews externalHeader={!active} labId="intent-purpose-behaviour-LAB" prompts={config.presets} usedPrompts={history} busy={busy || live.playing} onFill={(text) => { preservedDraft.current = draft; setDraft(text); }} onAsk={submit}
-      shellBar={{ brand: { mark: "IPB", name: "Intent playground · PingAir", href: "#playground" }, mode: { value: mode, onChange: changeMode, realAvailable: config.realAvailable }, onReset: reset, extra: onBack ? <button type="button" className="tbtn" onClick={onBack}>Secondary pages</button> : null }}
+    <ConsoleViews externalHeader={!active} labId="intent-purpose-behaviour-LAB" prompts={config.presets} usedPrompts={history} busy={busy || reconciling || live.playing} onFill={(text) => { preservedDraft.current = draft; setDraft(text); }} onAsk={submit}
+      shellBar={{ brand: { mark: "IPB", name: "Intent playground · PingAir", href: "#playground" }, mode: { value: mode, onChange: changeMode, realAvailable: config.realAvailable }, onReset: () => reset(), extra: active && onBack ? <button type="button" className="tbtn" onClick={onBack}>Secondary pages</button> : null }}
       run={{ hops: run?.result?.hops || [], shown: live.shown, live, selected: null, onSelect: () => {}, runKey: run?.key, JsonView: Json, mode }}
       intro={{ ...INTRO, step: (hop) => hop?.n === 1 ? `${mode === "real" ? "Real local encoder" : "Mock recorded scores"} · no gateway call` : "Lab comparison only; no tokens and no gateway decision" }}
       agent={<AgentColumn key={resetN} agent={{ initials: "PA", name: "PingAir passenger-service agent", actingFor: "an airline passenger-service operator" }} now={nowOf(live)} live={live} status={busy ? "running" : result ? "done" : error ? "refused" : "ready"}
         starter={{ title: "Which intents does this agent need?", blurb: "Pick a PingAir request, tick intents and see the evidence. A score is not a gateway decision." }}
         turns={run ? [{ id: run.key, you: run.text, working: busy || !result, text: result?.summary, steps: live.shown }] : []}
-        composer={{ kind: "chat", multiLine: true, value: draft, onChange: setDraft, onSubmit: () => submit(draft), running: busy, maxLength: 2000, placeholder: "Ask a PingAir passenger-service request", history, step: { disabled: !step, onStep: () => { if (step) live.stepForward(); }, title: "Reveal one recorded evidence entry; sends nothing" }, suggestions: { items: config.presets } }} panel={panels} />}
-      layoutProps={{ evidence }} details={(slot) => <main id="main" className="intent-details">{slot}<div className="intent-details__content"><ScoreEvidence result={result} /><Compare body={compareBody} disabled={busy} resetKey={`${resetN}:${catalogueRevision}`} /></div></main>}
+        composer={{ kind: "chat", multiLine: true, value: draft, onChange: setDraft, onSubmit: () => submit(draft), running: busy || reconciling, maxLength: 2000, placeholder: "Ask a PingAir passenger-service request", history, step: { disabled: !step, onStep: () => { if (step) live.stepForward(); }, title: "Reveal one recorded evidence entry; sends nothing" }, suggestions: { items: config.presets } }} panel={panels} />}
+      layoutProps={{ evidence }} details={(slot) => <main id="main" className="intent-details">{slot}<div className="intent-details__content"><ScoreEvidence result={result} /><Compare body={compareBody} disabled={busy || reconciling} resetKey={`${active}:${resetN}:${catalogueRevision}`} reconciling={reconciling} /></div></main>}
       overlays={<>{error && <div className="intent-error" role="alert">{error}<button type="button" onClick={() => { if (retryText.current) { const retry = retryText.current; preservedDraft.current = retry.restoreDraft; void submit(retry.text, { retry: true }); } }}>Retry</button></div>}<ModeModal mode={mode} suppress={!active || modeNoticeSeen} storageKey="ipb-playground-mode" lines={{ mock: "MOCK: offline recorded scores; free text uses the labelled word-overlap stand-in. This is a lab comparison, never a gateway decision.", real: "REAL: scores come from your owner-configured local encoder with a five-second timeout. No tenant or gateway is called; failures never fall back to Mock." }} /></>}
     />
   </div>;

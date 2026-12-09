@@ -69,9 +69,13 @@ export function projectPlayground(input, customIntents, scoring, allCatalogue = 
   const patternsById = Object.groupBy(matching.matched, (hit) => hit.intent);
   const matchedActing = selected.filter((intent) => intent.acts && patternsById[intent.name]?.length);
   const matchedId = matchedActing[0]?.name;
-  const ranked = selected.map((intent) => ({ id: intent.name, acts: intent.acts, score: round(scores[intent.name] || 0), patterns: (patternsById[intent.name] || []).map((m) => m.pattern), above: (scores[intent.name] || 0) >= input.threshold })).sort((a, b) => b.score - a.score);
+  // Rank and compare thresholds on raw scores; four-decimal rounding is presentation only.
+  const ranked = selected.map((intent) => {
+    const rawScore = scores[intent.name] || 0;
+    return { id: intent.name, acts: intent.acts, score: round(rawScore), patterns: (patternsById[intent.name] || []).map((m) => m.pattern), above: rawScore >= input.threshold, rawScore };
+  }).sort((a, b) => b.rawScore - a.rawScore).map(({ rawScore, ...row }) => row);
   // A scoped Real run has no scores for intents outside its effective selection; zero is absence, not evidence.
-  const rankedAll = [...available.values()].filter((intent) => Object.hasOwn(scores, intent.name)).map((intent) => ({ id: intent.name, score: round(scores[intent.name] || 0) })).sort((a, b) => b.score - a.score);
+  const rankedAll = [...available.values()].filter((intent) => Object.hasOwn(scores, intent.name)).map((intent) => ({ id: intent.name, score: round(scores[intent.name] || 0), rawScore: scores[intent.name] || 0 })).sort((a, b) => b.rawScore - a.rawScore).map(({ rawScore, ...row }) => row);
   const excluded = rankedAll.filter((row) => !ids.includes(row.id));
   const selectedScoreWinner = ranked[0] || null;
   // effectiveWinner names the intent that supplies the decision, not an

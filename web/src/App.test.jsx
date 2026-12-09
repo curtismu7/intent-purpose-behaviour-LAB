@@ -1,7 +1,7 @@
 // These tests drive the real UI against the real Express app (started on a loopback port inside the test), so a green run means the
 // pieces actually work together: real story data, real engine, real RS256 signing in Live mode.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createApp, startHttpServer } from "../../server/src/app.js";
 import { createHealth } from "../../server/src/health.js";
@@ -414,6 +414,31 @@ describe("reset and talk track", () => {
     await tab("Three signals");
     await waitFor(() => expect(screen.getByLabelText(/A key with no declared purpose is refused/)).toBeChecked(), T);
   }, 60000);
+
+  it("Reset on a secondary page fully resets and invalidates the hidden pending playground", { timeout: 60000 }, async () => {
+    let resolveScore;
+    const passthrough = globalThis.fetch;
+    globalThis.fetch = (u, init) => String(u).endsWith("/api/intents/playground") && init?.method?.toUpperCase() === "POST"
+      ? new Promise((resolve) => { resolveScore = () => resolve(new Response(JSON.stringify({ verdict: "obsolete hidden result", summary: "obsolete hidden result", hops: [] }), { status: 200, headers: { "content-type": "application/json" } })); })
+      : passthrough(u, init);
+    try {
+      await mount();
+      await userEvent.click(screen.getByRole("link", { name: "Intent playground" }));
+      await userEvent.click(await screen.findByLabelText("use its own intent selection"));
+      await userEvent.click(screen.getByTestId("console-prompt-own_booking"));
+      await waitFor(() => expect(resolveScore).toBeTypeOf("function"));
+      await userEvent.type(screen.getByTestId("composer-input"), "clear this hidden draft");
+      await tab("Three signals");
+      await userEvent.click(screen.getByTestId("reset"));
+      await waitFor(() => expect(document.querySelector(".intent-playground")).toHaveAttribute("data-active", "true"));
+      await act(async () => resolveScore());
+      expect(await screen.findByTestId("composer-input")).toHaveValue("");
+      expect(screen.getByLabelText("use its own intent selection")).not.toBeChecked();
+      expect(screen.getByTestId("console-prompt-own_booking")).toHaveAttribute("aria-pressed", "false");
+      expect(screen.queryByText(/obsolete hidden result/)).toBeNull();
+      await waitFor(() => expect(screen.getByLabelText("Tick payment_initiation")).toBeChecked());
+    } finally { globalThis.fetch = passthrough; }
+  });
 
   it("the talk track tab lists every section", async () => {
     await mount();

@@ -120,9 +120,11 @@ export default function App() {
     const ok = await resetWorkspace().catch(() => false);
     setTab("playground"); try { window.history.replaceState(null, "", "#playground"); } catch { /* storage unavailable */ }
     setPolicy(story ? structuredClone(story.policyDefaults) : null);
-    setResetSignal((n) => n + 1);
+    const signal = resetSignal + 1;
+    setResetSignal(signal);
     setResetMsg(ok ? "Reset: your workspace's runs and live baseline are cleared, the policy is back to default and the diagram is back in place." : "Reset failed on the server; the view was reset.");
-  }, [story]);
+    return signal;
+  }, [story, resetSignal]);
 
   const ready = story && mode && policy;
   return (
@@ -159,7 +161,7 @@ export default function App() {
         <p className="sr-only" role="status" aria-live="polite">{resetMsg}</p>
         {!presenter && story && tab !== "playground" && <p className="intro">{story.intro}</p>}
         <div className="intent-playground-host" hidden={tab !== "playground"} aria-hidden={tab !== "playground"}>
-          <IntentPlayground active={tab === "playground"} onBack={() => select("signals")} onReset={reset} modeNoticeSeen={Boolean(modeKnown && mode)} />
+          <IntentPlayground active={tab === "playground"} onBack={() => select("signals")} onReset={reset} resetSignal={resetSignal} modeNoticeSeen={Boolean(modeKnown && mode)} />
         </div>
         {tab !== "playground" && <div id={`panel-${tab}`} className="tab-panel">
           {error ? null : !ready ? <p className="muted">Loading...</p> : (
