@@ -51,7 +51,8 @@ The playground has **Mock** and **Real**. The lab's existing **Live** mode (the 
 - Nothing ticked: "no intent resolved", never "allowed".
 - Encoder unset: Real is locked with the reason. Encoder down, slow (5 s) or malformed (including an embedding-dimension change across batches, cache or the request): the run shows the error and no verdict; no silent fall-back to Mock scores.
 - Unknown or duplicate intent id, text over 2000 characters, threshold outside 0 to 1: bounded 400.
-- Send while a run is in flight is locked; a late reply never overwrites a newer one.
+- Send while a run is in flight is locked; a late reply never overwrites a newer one. Bulk-add and scoring are mutually exclusive, including the header's mode buttons; Reset explicitly invalidates either operation, so a stale custom-intent response cannot restore its catalogue or selection. A failed preset restores the older unsent draft it replaced; Retry resends the preset rather than that draft.
+- A fresh Compose-managed model volume runs the downloader as UID/GID 1000; ownership is repaired only when UID/GID 1000 cannot write the volume. `http://encoder` without the explicit `:8080` is not the bundled encoder origin.
 - Returning from the custom-intent editor reloads the effective catalogue, preserves selections that still exist, removes deleted ids and clears stale run evidence. Compare results are invalidated by any changed input, catalogue refresh or Reset, and a late Compare response cannot publish an obsolete table.
 
 ## Out of scope

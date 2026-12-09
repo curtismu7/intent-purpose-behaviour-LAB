@@ -145,6 +145,68 @@ describe("PingAir intent playground", () => {
     expect(screen.queryByRole("status", { name: /Working/ })).toBeNull();
   });
 
+  it("a failed preset restores the older unsent draft and Retry keeps that recovery boundary", async () => {
+    globalThis.fetch = vi.fn(async (url, init = {}) => {
+      if (url === "/api/intents/playground" && init.method !== "POST") return response(cfg);
+      if (url === "/api/intents/playground") return response({ error: "encoder_unreachable", message: "The local encoder is unreachable." }, 502);
+      return response({}, 404);
+    });
+    const user = userEvent.setup(); renderPage();
+    const editor = await screen.findByTestId("composer-input");
+    await user.type(editor, "keep this older unfinished draft");
+    await user.click(screen.getByTestId("console-prompt-own_booking"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The local encoder is unreachable.");
+    expect(editor.value).toBe("keep this older unfinished draft");
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The local encoder is unreachable.");
+    await waitFor(() => expect(globalThis.fetch.mock.calls.filter(([url, init]) => url === "/api/intents/playground" && init.method === "POST")).toHaveLength(2));
+    expect(screen.getByTestId("composer-input")).toHaveValue("keep this older unfinished draft");
+    expect(requests).toHaveLength(0);
+    globalThis.fetch.mock.calls.filter(([url, init]) => url === "/api/intents/playground" && init.method === "POST").forEach(([, init]) => requests.push(JSON.parse(init.body)));
+    expect(requests.map((body) => body.text)).toEqual([presets[1].text, presets[1].text]);
+  });
+
+  it("a pending bulk add is exclusive and its late response cannot undo Reset", async () => {
+    const pending = []; let completions = 0;
+    globalThis.fetch = vi.fn(async (url, init = {}) => {
+      if (url === "/api/intents/playground" && init.method !== "POST") return response({ ...cfg, realAvailable: true });
+      if (url === "/api/customer-intent" && init.method === "PUT") {
+        return new Promise((resolve) => pending.push(() => { completions += 1; resolve(response({ saved: "bulk_cancellation", intents: [bulk] })); }));
+      }
+      return response({}, 404);
+    });
+    const user = userEvent.setup(); renderPage();
+    const add = await screen.findByRole("button", { name: "Add bulk_cancellation" });
+    await user.click(add);
+    expect(add).toBeDisabled();
+    expect(screen.getByLabelText("Playground scoring mode")).toBeDisabled();
+    await user.click(screen.getByTestId("reset"));
+    await act(async () => pending.shift()());
+    expect(screen.queryByRole("dialog", { name: "bulk_cancellation added" })).toBeNull();
+    expect(screen.queryByLabelText("Tick bulk_cancellation")).toBeNull();
+    expect(completions).toBe(1);
+    expect(globalThis.fetch.mock.calls.filter(([url, init]) => url === "/api/customer-intent" && init.method === "PUT")).toHaveLength(1);
+  });
+
+  it("ignores the header mode click while a bulk add is pending", async () => {
+    let complete;
+    globalThis.fetch = vi.fn(async (url, init = {}) => {
+      if (url === "/api/intents/playground" && init.method !== "POST") return response({ ...cfg, realAvailable: true });
+      if (url === "/api/customer-intent" && init.method === "PUT") return new Promise((resolve) => { complete = () => resolve(response({ saved: "bulk_cancellation" })); });
+      return response({}, 404);
+    });
+    const user = userEvent.setup(); renderPage();
+    await screen.findByRole("button", { name: "Add bulk_cancellation" });
+    expect(screen.getByTestId("mode-real")).toHaveAttribute("aria-pressed", "false");
+    await user.click(screen.getByRole("button", { name: "Add bulk_cancellation" }));
+    await user.click(screen.getByTestId("mode-real"));
+    expect(screen.getByTestId("mode-real")).toHaveAttribute("aria-pressed", "false");
+    await act(async () => complete());
+    expect(screen.getByRole("dialog", { name: "bulk_cancellation added" })).toBeTruthy();
+    await user.click(screen.getByTestId("mode-real"));
+    expect(screen.getByTestId("mode-real")).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("applies inherited or agent selection, including an empty override", async () => {
     const user = userEvent.setup(); renderPage();
     await user.click(await screen.findByLabelText("use its own intent selection"));

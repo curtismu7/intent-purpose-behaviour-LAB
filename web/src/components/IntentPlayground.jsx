@@ -96,6 +96,8 @@ export default function IntentPlayground({ active = true, onBack, onReset, modeN
   const busyRef = useRef(false);
   const state = useRef(null);
   const runRef = useRef(null);
+  const preservedDraft = useRef(null);
+  const retryText = useRef(null);
   const current = { config, ticked, threshold, inherit, own, ownIds, mode };
   state.current = current;
   runRef.current = run;
@@ -125,7 +127,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, modeN
   const live = useRevealedHops({ hops: run?.result?.hops || [], runKey: run?.key || "" });
   const submit = useCallback(async (text, override = null) => {
     // Rescore receives the just-edited control as an override: do not build the body from the previous render.
-    const snapshot = { ...state.current, ...(override || {}) };
+    const snapshot = { ...state.current, ...(override?.retry ? null : override) };
     if (busyRef.current || !String(text).trim() || !snapshot.config) return false;
     const id = ++generation.current;
     const { config: currentConfig, ticked: application, threshold: at, inherit: inherited, own: ownSelection, ownIds: agent, mode: scoringMode } = snapshot;
@@ -134,6 +136,11 @@ export default function IntentPlayground({ active = true, onBack, onReset, modeN
       : { intentIds: application };
     const body = { text, threshold: at, mode: scoringMode, ...selection };
     const runKey = `score-${id}`;
+    // ConsoleViews publishes a preset's synchronous fill before calling submit.
+    // Retry resends the submitted text, then leaves any older draft in place on failure.
+    const restoreDraft = preservedDraft.current;
+    preservedDraft.current = null;
+    retryText.current = { text, restoreDraft: restoreDraft ?? text };
     busyRef.current = true;
     setDraft(""); setError(null); setNotice(null); setBusy(true);
     setHistory((old) => [...old, text]);
@@ -142,10 +149,10 @@ export default function IntentPlayground({ active = true, onBack, onReset, modeN
       const answer = await postJson("/api/intents/playground", body);
       if (generation.current !== id) return false; // Reset, mode change or a newer run owns this screen.
       if (answer.ok) setRun({ text, body, key: runKey, result: answer.body });
-      else { setError(answer.body.message || answer.body.detail || answer.body.error || "The run failed."); setDraft(text); setRun(null); }
+      else { setError(answer.body.message || answer.body.detail || answer.body.error || "The run failed."); setDraft(retryText.current.restoreDraft); setRun(null); }
       return answer.ok;
     } catch {
-      if (generation.current === id) { setError("The run could not reach this lab. Your draft has been restored; no verdict was produced."); setDraft(text); setRun(null); }
+      if (generation.current === id) { setError("The run could not reach this lab. Your draft has been restored; no verdict was produced."); setDraft(retryText.current.restoreDraft); setRun(null); }
       return false;
     } finally {
       if (generation.current === id) { busyRef.current = false; setBusy(false); }
@@ -170,26 +177,36 @@ export default function IntentPlayground({ active = true, onBack, onReset, modeN
     const next = Number(value); setThreshold(next); state.current = { ...state.current, threshold: next }; rescore({ threshold: next });
   };
   const changeMode = (next) => {
+    if (busyRef.current) return; // the TopMenu mode buttons do not own a busy prop
     generation.current += 1; busyRef.current = false;
+    preservedDraft.current = null;
     setMode(next); setBusy(false); setRun(null); setError(null); setNotice(null); setDraft("");
     state.current = { ...state.current, mode: next };
   };
   const addBulk = async () => {
     if (busyRef.current) return;
-    setNotice(null); setError(null);
-    const answer = await putJson("/api/customer-intent", config.bulkCancellation).catch(() => null);
-    if (!answer?.ok) { setError(answer?.body?.message || answer?.body?.detail || answer?.body?.error || "The custom intent could not be added."); return; }
-    const nextConfig = { ...config, catalogue: [...config.catalogue.filter((row) => row.name !== config.bulkCancellation.name), config.bulkCancellation] };
-    setConfig(nextConfig);
-    state.current = { ...state.current, config: nextConfig };
-    const next = [...new Set([...ticked, "bulk_cancellation"])];
-    const nextOwnIds = own ? [...new Set([...(ownIds ?? ticked), "bulk_cancellation"])] : ownIds;
-    setTicked(next); setOwnIds(nextOwnIds);
-    state.current = { ...state.current, ticked: next, ownIds: nextOwnIds };
-    setNotice(`bulk_cancellation added to the existing workspace custom-intent path and ticked in the ${own ? "agent" : "application"} selection. Score the cancellation to see the change.`);
+    const id = ++generation.current;
+    const { config: currentConfig, ticked: application, own: ownSelection, ownIds: agent } = state.current;
+    busyRef.current = true; setBusy(true); setNotice(null); setError(null);
+    try {
+      const answer = await putJson("/api/customer-intent", currentConfig.bulkCancellation).catch(() => null);
+      if (generation.current !== id) return; // Reset, mode change or a newer run owns this screen.
+      if (!answer?.ok) { setError(answer?.body?.message || answer?.body?.detail || answer?.body?.error || "The custom intent could not be added."); return; }
+      const nextConfig = { ...currentConfig, catalogue: [...currentConfig.catalogue.filter((row) => row.name !== currentConfig.bulkCancellation.name), currentConfig.bulkCancellation] };
+      setConfig(nextConfig);
+      state.current = { ...state.current, config: nextConfig };
+      const next = [...new Set([...application, "bulk_cancellation"])];
+      const nextOwnIds = ownSelection ? [...new Set([...(agent ?? application), "bulk_cancellation"])] : agent;
+      setTicked(next); setOwnIds(nextOwnIds);
+      state.current = { ...state.current, ticked: next, ownIds: nextOwnIds };
+      setNotice(`bulk_cancellation added to the existing workspace custom-intent path and ticked in the ${ownSelection ? "agent" : "application"} selection. Score the cancellation to see the change.`);
+    } finally {
+      if (generation.current === id) { busyRef.current = false; setBusy(false); }
+    }
   };
   const reset = useCallback(async () => {
     generation.current += 1; busyRef.current = false;
+    preservedDraft.current = null;
     setBusy(false); setRun(null); setDraft(""); setHistory([]); setError(null); setNotice(null); setInherit(false); setOwn(false); setOwnIds(null); setResetN((n) => n + 1);
     state.current = { ...state.current, inherit: false, own: false, ownIds: null };
     if (onReset) await onReset();
@@ -218,7 +235,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, modeN
   if (!config) return <p className="muted">Loading the intent playground…</p>;
   const evidence = <><EvidenceColumn JsonView={Json} working={busy || live.playing} hops={run?.result?.hops || []} shown={live.shown} started={Boolean(run)} selected={null} onSelect={() => {}} onCloseDetail={() => {}} runKey={run?.key} onReplay={live.replay} saveTurns={[]} flowControls={live} onSkip={live.skip} decision={null} real={mode === "real"} starterCast={[{ id: "browser", label: "You" }, { id: "encoder", label: mode === "real" ? "Local encoder" : "Recorded scores" }]} /></>;
   return <div className="intent-playground" data-active={active}>
-    <ConsoleViews externalHeader={!active} labId="intent-purpose-behaviour-LAB" prompts={config.presets} usedPrompts={history} busy={busy || live.playing} onFill={setDraft} onAsk={submit}
+    <ConsoleViews externalHeader={!active} labId="intent-purpose-behaviour-LAB" prompts={config.presets} usedPrompts={history} busy={busy || live.playing} onFill={(text) => { preservedDraft.current = draft; setDraft(text); }} onAsk={submit}
       shellBar={{ brand: { mark: "IPB", name: "Intent playground · PingAir", href: "#playground" }, mode: { value: mode, onChange: changeMode, realAvailable: config.realAvailable }, onReset: reset, extra: onBack ? <button type="button" className="tbtn" onClick={onBack}>Secondary pages</button> : null }}
       run={{ hops: run?.result?.hops || [], shown: live.shown, live, selected: null, onSelect: () => {}, runKey: run?.key, JsonView: Json, mode }}
       intro={{ ...INTRO, step: (hop) => hop?.n === 1 ? `${mode === "real" ? "Real local encoder" : "Mock recorded scores"} · no gateway call` : "Lab comparison only; no tokens and no gateway decision" }}
@@ -227,7 +244,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, modeN
         turns={run ? [{ id: run.key, you: run.text, working: busy || !result, text: result?.summary, steps: live.shown }] : []}
         composer={{ kind: "chat", multiLine: true, value: draft, onChange: setDraft, onSubmit: () => submit(draft), running: busy, maxLength: 2000, placeholder: "Ask a PingAir passenger-service request", history, step: { disabled: !step, onStep: () => { if (step) live.stepForward(); }, title: "Reveal one recorded evidence entry; sends nothing" }, suggestions: { items: config.presets } }} panel={panels} />}
       layoutProps={{ evidence }} details={(slot) => <main id="main" className="intent-details">{slot}<div className="intent-details__content"><ScoreEvidence result={result} /><Compare body={compareBody} disabled={busy} resetKey={`${resetN}:${catalogueRevision}`} /></div></main>}
-      overlays={<>{error && <div className="intent-error" role="alert">{error}<button type="button" onClick={() => { setError(null); if (draft) void submit(draft); }}>Retry</button></div>}<ModeModal mode={mode} suppress={!active || modeNoticeSeen} storageKey="ipb-playground-mode" lines={{ mock: "MOCK: offline recorded scores; free text uses the labelled word-overlap stand-in. This is a lab comparison, never a gateway decision.", real: "REAL: scores come from your owner-configured local encoder with a five-second timeout. No tenant or gateway is called; failures never fall back to Mock." }} /></>}
+      overlays={<>{error && <div className="intent-error" role="alert">{error}<button type="button" onClick={() => { if (retryText.current) { const retry = retryText.current; preservedDraft.current = retry.restoreDraft; void submit(retry.text, { retry: true }); } }}>Retry</button></div>}<ModeModal mode={mode} suppress={!active || modeNoticeSeen} storageKey="ipb-playground-mode" lines={{ mock: "MOCK: offline recorded scores; free text uses the labelled word-overlap stand-in. This is a lab comparison, never a gateway decision.", real: "REAL: scores come from your owner-configured local encoder with a five-second timeout. No tenant or gateway is called; failures never fall back to Mock." }} /></>}
     />
   </div>;
 }

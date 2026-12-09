@@ -12,7 +12,7 @@ export function encoderConfig(env = process.env) {
   try {
     const u = new URL(raw);
     const host = u.hostname.replace(/^\[|\]$/g, '');
-    if (u.protocol !== 'http:' || !HOSTS.has(host) || (host === 'encoder' && u.port && u.port !== '8080') || u.username || u.password || u.pathname !== '/' || u.search || u.hash) {
+    if (u.protocol !== 'http:' || !HOSTS.has(host) || (host === 'encoder' && u.port !== '8080') || u.username || u.password || u.pathname !== '/' || u.search || u.hash) {
       return { configured: false, reason: 'IPB_INTENT_ENCODER_URL must be http://encoder:8080, a loopback base URL, or host.docker.internal.' };
     }
     return { configured: true, host, origin: u.origin, endpoint: `${u.origin}/v1/embeddings`, reason: null };

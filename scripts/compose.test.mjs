@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { portProblem } from '../server/src/safety.js';
 
@@ -83,12 +86,43 @@ test('bundled Real encoder is pinned, unpublished, never holds up Mock, and down
   assert.match(jobs[0], /cap_add: \[CHOWN, SETUID, SETGID, SETPCAP\]/);
   assert.match(jobs[0], /entrypoint: \["\/bin\/sh", "\/scripts\/encoder-model-entrypoint\.sh"\]/);
   const entrypoint = here('scripts/encoder-model-entrypoint.sh');
-  assert.match(entrypoint, /^chown 1000:1000 \/models$/m);
-  assert.match(entrypoint, /\[ ! -w \/models \] \|\| exit 0/);
+  assert.match(entrypoint, /^setpriv --reuid 1000 --regid 1000 --clear-groups --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs test -w \/models \|\| chown 1000:1000 \/models$/m);
+  assert.doesNotMatch(entrypoint, /\[ ! -w \/models \] \|\| exit 0/);
   assert.match(entrypoint, /^exec setpriv --reuid 1000 --regid 1000 --clear-groups --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs \/bin\/sh \/scripts\/encoder-model\.sh$/m);
   assert.match(jobs[1], /user: "1000:1000"/);
   assert.match(compose, /^volumes:\n  encoder-models:\n/m);
   assert.doesNotMatch(compose, /\$\{INTENT_MODEL_DIR:-\.\/encoder-models\}/);
+});
+
+test('a fresh writable model directory still runs the non-root downloader', { skip: process.platform === 'win32' }, () => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'ipb-model-init-'));
+  const dir = path.join(parent, 'models');
+  fs.mkdirSync(dir);
+  const log = path.join(dir, 'calls');
+  fs.writeFileSync(path.join(dir, 'chown'), `#!/bin/sh\nprintf 'chown %s\\n' "$*" >> "$IPB_TEST_LOG"\n`);
+  fs.writeFileSync(path.join(dir, 'setpriv'), `#!/bin/sh\nprintf 'setpriv %s\\n' "$*" >> "$IPB_TEST_LOG"\nwhile [ "$#" -gt 0 ]; do case "$1" in --*=*|--no-new-privs) shift;; --*) shift 2;; *) break;; esac; done\n"$@"\n`);
+  fs.chmodSync(path.join(dir, 'chown'), 0o755);
+  fs.chmodSync(path.join(dir, 'setpriv'), 0o755);
+  fs.chmodSync(parent, 0o755);
+  fs.chmodSync(dir, 0o755);
+  try {
+    const entrypoint = path.join(dir, 'entrypoint.sh');
+    const models = path.join(dir, 'empty-volume');
+    fs.mkdirSync(models);
+    const source = here('scripts/encoder-model-entrypoint.sh')
+      .replace('/models', models)
+      .replace('/scripts/encoder-model.sh', path.join(dir, 'fetch.sh'));
+    fs.writeFileSync(path.join(dir, 'fetch.sh'), `#!/bin/sh\nprintf 'fetch uid=%s\\n' "$(id -u)" >> "$IPB_TEST_LOG"\n`, { mode: 0o755 });
+    fs.writeFileSync(entrypoint, source);
+    const run = spawnSync('/bin/sh', [entrypoint], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, IPB_TEST_LOG: log }, encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr || run.error?.message || `exit ${run.status}`);
+    const calls = fs.readFileSync(log, 'utf8');
+    assert.match(calls, /^fetch uid=/m, 'a writable empty model directory reaches the downloader');
+    assert.doesNotMatch(calls, /^chown /m, 'an already writable directory is not changed');
+    assert.match(calls, /^setpriv --reuid 1000 --regid 1000 --clear-groups --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs \/bin\/sh /m);
+  } finally {
+    fs.rmSync(parent, { recursive: true, force: true });
+  }
 });
 
 test('the one-shot model fetch checks a pinned URL, byte size, digest and atomic rename', () => {
