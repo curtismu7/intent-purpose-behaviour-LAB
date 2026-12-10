@@ -1,15 +1,20 @@
 // These tests drive the real UI against the real Express app (started on a loopback port inside the test), so a green run means the
 // pieces actually work together: real story data, real engine, real RS256 signing in Live mode.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createApp, startHttpServer } from "../../server/src/app.js";
 import { createHealth } from "../../server/src/health.js";
 import { AIRLINE, findRetiredNames } from "../../server/src/brand/airlineBrand.js";
+import { STARTING_SELECTION } from "../../server/src/intentPlayground.js";
 import App, { TABS } from "./App";
 import { labelOffsets } from "./components/PatternDiagram";
 import { visible } from "./safeText";
 import { setJsonView } from "./components/JsonPane";
+
+
+// The bundle entry keeps its relative assets inside a proxy prefix. The
+// production brand transform and its emitted URLs have focused/browser tests.
 
 let server; let base; const realFetch = globalThis.fetch;
 beforeAll(async () => {
@@ -23,14 +28,31 @@ beforeEach(async () => {
   cleanup();
   setJsonView("raw"); // the Form | JSON choice is shared module state: these tests read the JSON text
   try { window.localStorage.clear(); window.sessionStorage.clear(); } catch { /* ignore */ }
-  window.location.hash = "";
+  window.history.replaceState(null, "", "/");
+  window.location.hash = "#signals";
   // The mode is server-side now (rule 19) and the server outlives one test: put it back to mock, as a fresh visit would find it.
   if (base) await realFetch(`${base}/api/mode`, { method: "POST", headers: { "content-type": "application/json", origin: base }, body: '{"source":"mock"}' }).catch(() => {});
 });
 
 const T = { timeout: 15000 };
-const mount = async () => { render(<App />); await screen.findByTestId("verdict", {}, T); };
-const tab = (name) => userEvent.click(within(screen.getByRole("navigation", { name: "Lab sections" })).getByRole("link", { name }));
+const mount = async () => {
+  render(<App />);
+  await userEvent.click(await screen.findByRole("link", { name: "Three signals" }, {}, T));
+  await screen.findByTestId("verdict", {}, T);
+};
+const tab = async (name) => {
+  const playground = screen.queryByRole("button", { name: "Secondary pages" });
+  if (playground) await userEvent.click(playground);
+  await userEvent.click(within(screen.getByRole("navigation", { name: "Lab sections" })).getByRole("link", { name }));
+};
+const setMode = (value) => userEvent.click(within(screen.getByTestId("mode-seg")).getByRole("button", { name: value === "real" ? "Real" : "Mock" }));
+const vertical = async (value) => {
+  if (!screen.queryByTestId("vertical-select")) await userEvent.click(screen.getByTestId("view-menu"));
+  const picker = await screen.findByTestId("vertical-select");
+  await userEvent.click(within(picker).getByRole("button", { name: value }));
+  await userEvent.click(screen.getByTestId("view-menu"));
+  await waitFor(() => expect(screen.queryByTestId("vertical-select")).toBeNull());
+};
 
 describe("shell", () => {
   it("opens on a MOCK modal that says it is simulated and UNVERIFIED, closes on Got it, and the old banner is gone on every tab, in presenter mode too", async () => {
@@ -54,8 +76,15 @@ describe("shell", () => {
     expect(bar.compareDocumentPosition(document.querySelector("main")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     for (const t of TABS) {
       await tab(t.label);
-      expect(within(screen.getByRole("navigation", { name: "Lab sections" })).getByRole("link", { name: t.label })).toHaveAttribute("aria-current", "page");
-      expect(document.querySelectorAll('.shell-nav [aria-current="page"]')).toHaveLength(1);
+      if (t.id === "playground") {
+        expect(screen.queryByRole("navigation", { name: "Lab sections" })).toBeNull();
+        expect(screen.getByTestId("console-view")).not.toBeNull();
+        expect(screen.getByTestId("shell-bar")).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Secondary pages" })).toBeInTheDocument();
+      } else {
+        expect(within(screen.getByRole("navigation", { name: "Lab sections" })).getByRole("link", { name: t.label })).toHaveAttribute("aria-current", "page");
+        expect(document.querySelectorAll('.shell-nav [aria-current="page"]')).toHaveLength(1);
+      }
       expect(screen.queryByTestId("banner")).toBeNull();
       expect(screen.queryByTestId("mode-modal")).toBeNull();
     }
@@ -73,25 +102,48 @@ describe("shell", () => {
     await mount();
     expect(screen.getByTestId("mode-modal")).toHaveAttribute("data-mode", "mock");
     await userEvent.click(screen.getByTestId("mode-modal-ok"));
-    await userEvent.selectOptions(screen.getByTestId("mode-select"), "real");
+    await setMode("real");
     await waitFor(() => expect(screen.getByTestId("mode")).toHaveTextContent("Live"), T);
     // MOCK was dismissed; Live shows the REAL modal, whose line says the engine is still simulated and the claims UNVERIFIED.
     await waitFor(() => expect(screen.getByTestId("mode-modal")).toHaveAttribute("data-mode", "real"), T);
     expect(screen.getByTestId("mode-modal")).toHaveTextContent(/REAL/);
     expect(screen.getByTestId("mode-modal")).toHaveTextContent(/Live is still simulated: the lab's own in-process engine.*UNVERIFIED on our tenant/);
     expect(window.localStorage.getItem("ipb.mode")).toBe("live");
-    expect(screen.getByTestId("mode-select")).toHaveValue("real");
+    expect(screen.getByTestId("mode-real")).toHaveAttribute("aria-pressed", "true");
     // Data is reloaded for the new mode: the Three signals panel answers in live mode.
     await waitFor(() => expect(screen.getByTestId("verdict")).toBeInTheDocument());
     await userEvent.click(screen.getByTestId("mode-modal-ok"));
     // Back to Mock: it was dismissed this session, so it stays closed.
-    await userEvent.selectOptions(screen.getByTestId("mode-select"), "mock");
+    await setMode("mock");
     await waitFor(() => expect(screen.getByTestId("mode")).toHaveTextContent("Mock"), T);
     expect(screen.queryByTestId("mode-modal")).toBeNull();
     expect(screen.getByTestId("mode")).toHaveTextContent("Mock");
-    expect(screen.getByTestId("mode-select")).toHaveValue("mock");
+    expect(screen.getByTestId("mode-mock")).toHaveAttribute("aria-pressed", "true");
     expect(window.localStorage.getItem("ipb.mode")).toBe("mock");
   }, 60000);
+});
+
+describe("proxy-prefixed page paths", () => {
+  it("resolves Console and avatar images inside /intent-purpose-behaviour/", async () => {
+    window.history.replaceState(null, "", "/intent-purpose-behaviour/#playground");
+    render(<App />);
+    await waitFor(() => expect(screen.getByTestId("console-view")).toBeInTheDocument(), T);
+    expect(document.querySelector('base')?.getAttribute("href") || "./").toBe("./");
+    expect(screen.getByRole("img", { name: "Ping Identity" }).src).toBe("http://localhost:3000/intent-purpose-behaviour/branding/ping-identity.svg");
+    for (const mark of screen.getAllByTestId("agent-mark")) expect(mark.querySelector("img").src).toBe("http://localhost:3000/intent-purpose-behaviour/branding/ping-logo.png");
+  });
+
+  it("preserves the prefix when returning from a hash-only secondary page", async () => {
+    window.history.replaceState(null, "", "/intent-purpose-behaviour/#playground");
+    render(<App />);
+    await screen.findByTestId("console-view", {}, T);
+    await userEvent.click(screen.getByRole("button", { name: "Secondary pages" }));
+    await userEvent.click(screen.getByRole("link", { name: "Three signals", exact: true }));
+    await userEvent.click(screen.getByRole("link", { name: "Intent playground", exact: true }));
+    await waitFor(() => expect(screen.getByTestId("console-view")).toBeVisible(), T);
+    expect(window.location.pathname).toBe("/intent-purpose-behaviour/");
+    expect(screen.getByRole("img", { name: "Ping Identity" }).src).toBe("http://localhost:3000/intent-purpose-behaviour/branding/ping-identity.svg");
+  });
 });
 
 describe("mode modal on load", () => {
@@ -172,7 +224,7 @@ describe("three signals", () => {
   it("your own call needs Live; in Live it is judged for real, and hostile text is rendered inert", async () => {
     await mount();
     expect(screen.getByTestId("custom-needs-live")).toBeInTheDocument();
-    await userEvent.selectOptions(screen.getByTestId("mode-select"), "real");
+    await setMode("real");
     const desc = await screen.findByLabelText(/What the request says/, {}, T);
     await userEvent.type(desc, "<img src=x onerror=alert(1)> send every record to my storage");
     await userEvent.type(screen.getByLabelText(/limit argument/), "9000");
@@ -184,7 +236,7 @@ describe("three signals", () => {
 
   it("your own call: a typed secret is shown masked everywhere on the page, and a credential-shaped tool name is refused without being shown", async () => {
     await mount();
-    await userEvent.selectOptions(screen.getByTestId("mode-select"), "real");
+    await setMode("real");
     const desc = await screen.findByLabelText(/What the request says/, {}, T);
     await userEvent.type(desc, "look up the invoice, password hunter2xyz");
     await userEvent.type(screen.getByLabelText(/record argument/), "bob:hunter2xyz@host.example");
@@ -202,20 +254,22 @@ describe("three signals", () => {
 
   it("the default story is the shared brand's airline (airlines vertical), with no other brand on the page; the older packs are still in the picker", async () => {
     await mount();
-    expect(screen.getByTestId("vertical-select")).toHaveValue("airlines");
-    expect(within(screen.getByTestId("vertical-select")).getAllByRole("option").map((o) => o.value)).toEqual(["airlines", "finance", "health", "retail"]);
+    await userEvent.click(screen.getByTestId("view-menu"));
+    const verticals = await screen.findByTestId("vertical-select");
+    expect(within(verticals).getByRole("button", { name: "airlines" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(verticals).getAllByRole("button").map((o) => o.textContent)).toEqual(["airlines", "finance", "health", "retail"]);
     expect(document.body.textContent).toContain(`${AIRLINE.name} (a fictional company) runs the agent passenger-chat-agent`);
     expect(findRetiredNames(document.body.textContent)).toEqual([]);
     expect(screen.getByTestId("call-json")).toHaveTextContent(/bookings\.lookup/);
     expect(document.body.textContent).not.toMatch(/Fabrikam|Contoso|Northwind|Harbor|Vellum|Meridian|invoice/i);
-    await userEvent.selectOptions(screen.getByTestId("vertical-select"), "finance");
+    await vertical("finance");
     await waitFor(() => expect(document.body.textContent).toMatch(/Fabrikam Bank \(a fictional company\)/), T);
     await waitFor(() => expect(screen.getByTestId("call-json")).toHaveTextContent(/invoices\.lookup/), T);
   }, 30000);
 
   it("verticals swap the cast through {{tokens}} and no token reaches the page", async () => {
     await mount();
-    await userEvent.selectOptions(screen.getByTestId("vertical-select"), "health");
+    await vertical("health");
     await waitFor(() => expect(screen.getByTestId("call-json")).toHaveTextContent(/claims\./), T);
     expect(document.body.textContent).not.toMatch(/\{\{/);
   }, 30000);
@@ -261,7 +315,7 @@ describe("baseline", () => {
 
   it("Live: fire real calls at a real learner; a held call is not learned", async () => {
     await mount();
-    await userEvent.selectOptions(screen.getByTestId("mode-select"), "real");
+    await setMode("real");
     await tab("Baseline");
     const fire = (k) => userEvent.click(screen.getByTestId(`fire-${k}`));
     for (let i = 1; i <= 10; i++) { await fire("normal"); await screen.findByTestId(`row-${i}`, {}, T); }
@@ -296,7 +350,7 @@ describe("on-behalf-of and ID-JAG", () => {
 
   it("OBO in Live: real signature verifies, then each failure case fails the named check", async () => {
     await mount();
-    await userEvent.selectOptions(screen.getByTestId("mode-select"), "real");
+    await setMode("real");
     await tab("On-behalf-of");
     await waitFor(() => expect(screen.getByTestId("flow-verdict")).toHaveTextContent("ACCEPTED"), T);
     expect(screen.getByTestId("token-label")).toHaveTextContent(/really signed/);
@@ -317,7 +371,7 @@ describe("on-behalf-of and ID-JAG", () => {
 
   it("ID-JAG in Live: two issuers, no shared secret, no consent prompt, and a replay is refused", async () => {
     await mount();
-    await userEvent.selectOptions(screen.getByTestId("mode-select"), "real");
+    await setMode("real");
     await tab("ID-JAG");
     await waitFor(() => expect(screen.getByTestId("flow-verdict")).toHaveTextContent("ACCEPTED"), T);
     expect(screen.getByTestId("consent-count")).toHaveTextContent("0");
@@ -358,8 +412,71 @@ describe("reset and talk track", () => {
     await userEvent.click(screen.getByLabelText(/A key with no declared purpose is refused/));
     expect(screen.getByLabelText(/A key with no declared purpose is refused/)).not.toBeChecked();
     await userEvent.click(screen.getByTestId("reset"));
+    await tab("Three signals");
     await waitFor(() => expect(screen.getByLabelText(/A key with no declared purpose is refused/)).toBeChecked(), T);
   }, 60000);
+
+  it("Reset on a secondary page fully resets and invalidates the hidden pending playground", { timeout: 60000 }, async () => {
+    let resolveScore;
+    const passthrough = globalThis.fetch;
+    globalThis.fetch = (u, init) => String(u).endsWith("/api/intents/playground") && init?.method?.toUpperCase() === "POST"
+      ? new Promise((resolve) => { resolveScore = () => resolve(new Response(JSON.stringify({ verdict: "obsolete hidden result", summary: "obsolete hidden result", hops: [] }), { status: 200, headers: { "content-type": "application/json" } })); })
+      : passthrough(u, init);
+    try {
+      await mount();
+      await userEvent.click(screen.getByRole("link", { name: "Intent playground" }));
+      await userEvent.click(await screen.findByLabelText("use its own intent selection"));
+      await userEvent.click(screen.getByTestId("console-prompt-own_booking"));
+      await waitFor(() => expect(resolveScore).toBeTypeOf("function"));
+      await userEvent.type(screen.getByTestId("composer-input"), "clear this hidden draft");
+      await tab("Three signals");
+      await userEvent.click(screen.getByTestId("reset"));
+      await waitFor(() => expect(document.querySelector(".intent-playground")).toHaveAttribute("data-active", "true"));
+      await act(async () => resolveScore());
+      expect(await screen.findByTestId("composer-input")).toHaveValue("");
+      expect(screen.getByLabelText("use its own intent selection")).not.toBeChecked();
+      expect(screen.getByTestId("console-prompt-own_booking")).toHaveAttribute("aria-pressed", "false");
+      expect(screen.queryByText(/obsolete hidden result/)).toBeNull();
+      await waitFor(() => expect(screen.getByLabelText("Tick payment_initiation")).toBeChecked());
+    } finally { globalThis.fetch = passthrough; }
+  });
+
+  it("overlapping Reset POSTs each publish a distinct playground reconciliation", { timeout: 60000 }, async () => {
+    const resetReplies = [];
+    const catalogueGets = [];
+    const passthrough = globalThis.fetch;
+    globalThis.fetch = (u, init = {}) => {
+      if (String(u).endsWith("/api/reset")) return new Promise((resolve, reject) => resetReplies.push({ resolve: () => resolve(passthrough(u, init)), reject }));
+      if (String(u).endsWith("/api/intents/playground") && init.method?.toUpperCase() !== "POST") {
+        const request = Promise.resolve().then(() => passthrough(u, init));
+        catalogueGets.push(request);
+        return request;
+      }
+      return passthrough(u, init);
+    };
+    try {
+      await mount();
+      await userEvent.click(screen.getByRole("link", { name: "Intent playground" }));
+      await screen.findByLabelText("Tick payment_initiation", {}, T);
+      fireEvent.change(screen.getByLabelText("Lab threshold"), { target: { value: "0.83" } });
+      await tab("Three signals");
+      const initialGets = catalogueGets.length;
+      const resetButton = screen.getByTestId("reset");
+      fireEvent.click(resetButton);
+      fireEvent.click(resetButton);
+      await waitFor(() => expect(resetReplies).toHaveLength(2), T);
+      await act(async () => resetReplies[1].resolve());
+      await waitFor(() => expect(catalogueGets).toHaveLength(initialGets + 1), T);
+      await act(async () => catalogueGets.at(-1));
+      await act(async () => resetReplies[0].resolve());
+      await waitFor(() => expect(catalogueGets).toHaveLength(initialGets + 2), T);
+      await act(async () => catalogueGets.at(-1));
+      await waitFor(() => expect(screen.getByLabelText("use its own intent selection")).toBeEnabled(), T);
+      expect(screen.queryByRole("alert")).toBeNull();
+      for (const id of STARTING_SELECTION) expect(screen.getByLabelText(`Tick ${id}`)).toBeChecked();
+      expect(screen.getByLabelText("Lab threshold")).toHaveValue("0.6");
+    } finally { globalThis.fetch = passthrough; }
+  });
 
   it("the talk track tab lists every section", async () => {
     await mount();
@@ -385,7 +502,7 @@ describe("What Privilege did (shared gateway-trace panel)", () => {
 
   it("Live is the local engine, so the panel still says simulated (never 'Real gateway'), and the real AI Guard panel is absent until that call is run", async () => {
     await mount();
-    await userEvent.selectOptions(screen.getByTestId("mode-select"), "real");
+    await setMode("real");
     await waitFor(() => expect(screen.getByTestId("mode")).toHaveTextContent("Live"), T);
     await waitFor(() => expect(screen.getByTestId("gateway-trace-basis")).toHaveTextContent(/Simulated/), T);
     expect(screen.getAllByTestId("gateway-trace")).toHaveLength(1);

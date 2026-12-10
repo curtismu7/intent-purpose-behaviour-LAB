@@ -29,6 +29,16 @@ export const isCredentialId = m.isCredentialId;
 // An answer's text and an answer: the same masker, strings and object keys, the input never mutated.
 export const maskResponseText = m.maskText;
 export const maskDeep = m.maskDeep;
+// Playground measurements are numbers, not a visitor's opaque text. Some decimal
+// similarities (for example .5146) trip the masker's credential heuristic. Keep
+// only those numeric measurements raw; request text and every other string stay
+// in the same response masker as every other endpoint.
+const playground = createMasker({
+  markStyle: 'plain',
+  opaqueKeys: new Set(['traceId']),
+  opaque: (key, _path, value) => typeof value === 'number' && (/^score$|Score$|^threshold$|^margin$/.test(key) || key === 'intents'),
+});
+export const maskPlayground = playground.maskDeep;
 
 // Display safety, not secrecy: C0/C1 control characters (tab, newline and CR stay), bidi controls (a reversed or hidden run of text) and tag characters (invisible
 // text) are deleted from what is stored and shown. This runs AFTER the shared masker, which reads all of them itself (a tag-character "password" is understood and

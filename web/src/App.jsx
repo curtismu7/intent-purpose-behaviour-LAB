@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import fs from "node:fs";
 import ThreeSignals from "./components/ThreeSignals";
 import Baseline from "./components/Baseline";
@@ -15,10 +15,16 @@ import { getJson, postJson, resetWorkspace } from "./api";
 import ShelfLink from "./components/ShelfLink.jsx";
 import VerifyMark from "./components/VerifyMark.jsx";
 import ModeModal from "./mode-modal/ModeModal.jsx";
+import IntentPlayground from "./components/IntentPlayground.jsx";
+import "./agent-run/console.css";
+import "./agent-run/agent-run.css";
+import "./agent-run/consumer.css";
+import "./evidence/evidence.css";
 
 const LAB_VERSION = (() => { try { return JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version || null; } catch { return null; } })();
 
 export const TABS = [
+  { id: "playground", label: "Intent playground" },
   { id: "signals", label: "Three signals" },
   { id: "intents", label: "Intent catalogue" },
   { id: "customer-intent", label: "Customer intent" },
@@ -36,7 +42,7 @@ const MODE_LINES = {
   mock: `Simulated: pure in-process tables, no real gateway, identity provider or tenant, ${OPTIONAL_HOOKS}. Every product claim is a Ping release claim, UNVERIFIED on our tenant.`,
   real: `Live is still simulated: the lab's own in-process engine (real RS256 signing), no real gateway, identity provider or tenant, ${OPTIONAL_HOOKS}. Every product claim is a Ping release claim, UNVERIFIED on our tenant.`,
 };
-const PRESENTER_TALK = { signals: ["say-first", "three-signals", "tiers", "intent", "purpose", "unverified"], intents: ["intent", "catalogue"], "customer-intent": ["catalogue", "unverified"], baseline: ["behaviour"], obo: ["obo"], idjag: ["id-jag"], diagram: ["three-signals"] };
+const PRESENTER_TALK = { playground: ["intent"], signals: ["say-first", "three-signals", "tiers", "intent", "purpose", "unverified"], intents: ["intent", "catalogue"], "customer-intent": ["catalogue", "unverified"], baseline: ["behaviour"], obo: ["obo"], idjag: ["id-jag"], diagram: ["three-signals"] };
 const MODE_KEY = "ipb.mode";
 const THEME_KEY = "ipb.theme";
 function initialTheme() {
@@ -48,7 +54,7 @@ const hashParts = () => {
   const h = window.location.hash.replace("#", "");
   const m = /^scenario-([a-z0-9-]{1,40})$/.exec(h);
   if (m) return { tab: "signals", scenario: m[1] };
-  return { tab: TABS.some((t) => t.id === h) ? h : "signals", scenario: null };
+  return { tab: TABS.some((t) => t.id === h) ? h : "playground", scenario: null };
 };
 const savedMode = () => { try { const m = window.localStorage.getItem(MODE_KEY); return m === "live" || m === "mock" ? m : null; } catch { return null; } };
 
@@ -66,6 +72,12 @@ export default function App() {
   const [talkOpen, setTalkOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [resetSignal, setResetSignal] = useState(0);
+  const resetCounter = useRef(0);
+  const advanceReset = useCallback(() => {
+    resetCounter.current += 1;
+    setResetSignal(resetCounter.current);
+    return resetCounter.current;
+  }, []);
   const [resetMsg, setResetMsg] = useState("");
   const [theme, setTheme] = useState(initialTheme);
   const [fontStep, setFontStep] = useState(() => { try { const f = localStorage.getItem("ipb.font"); return ["S", "M", "L"].includes(f) ? f : "M"; } catch { return "M"; } });
@@ -90,7 +102,7 @@ export default function App() {
       setModeState(next);
       if (ok) setModeKnown(true);
       try { window.localStorage.setItem(MODE_KEY, next); } catch { /* storage blocked */ }
-      setResetSignal((n) => n + 1);
+      advanceReset();
       getJson(`/api/story?vertical=${encodeURIComponent(vertical)}`).then((j) => { setStory(j); setPolicy((p) => p || structuredClone(j.policyDefaults)); setError(null); }, () => {});
     }, () => { setError("the mode switch did not reach the server"); });
   };
@@ -112,27 +124,29 @@ export default function App() {
 
   const reset = useCallback(async () => {
     const ok = await resetWorkspace().catch(() => false);
+    setTab("playground"); try { window.history.replaceState(null, "", "#playground"); } catch { /* storage unavailable */ }
     setPolicy(story ? structuredClone(story.policyDefaults) : null);
-    setResetSignal((n) => n + 1);
+    const signal = advanceReset();
     setResetMsg(ok ? "Reset: your workspace's runs and live baseline are cleared, the policy is back to default and the diagram is back in place." : "Reset failed on the server; the view was reset.");
-  }, [story]);
+    return signal;
+  }, [story, advanceReset]);
 
   const ready = story && mode && policy;
   return (
     <div className={`app${presenter ? " app--presenter" : ""}`}>
-      <header className="shell-bar">
+      <header className="shell-bar" hidden={tab === "playground"} aria-hidden={tab === "playground"}>
         <span className="shell-brand">
           <span className="shell-logo" aria-hidden="true">IPB</span>
           <h1>Intent Purpose Behaviour LAB</h1>
           <span className="shell-badge" data-state={mode === "live" ? "live" : undefined} data-testid="mode" title={mode === "live" ? "Live: the local engine, loopback only" : mode === "mock" ? "Mock: pure tables" : undefined}>{mode === "live" ? "Live" : mode === "mock" ? "Mock" : "..."}</span>
         </span>
-        <nav className="shell-nav" aria-label="Lab sections">
+        {tab !== "playground" && <nav className="shell-nav" aria-label="Lab sections">
           {TABS.map((t) => (
             <a key={t.id} href={`#${t.id}`} aria-current={tab === t.id ? "page" : undefined}
               onClick={(e) => { e.preventDefault(); select(t.id); }}>{t.label}</a>
           ))}
-        </nav>
-        <TopMenu
+        </nav>}
+        {tab !== "playground" && <TopMenu
           mode={{ value: mode === "live" ? "real" : "mock", onChange: (v) => setMode(v === "real" ? "live" : "mock"), realAvailable: true }}
           vertical={{ value: vertical, onChange: setVertical, options: story ? story.verticals : ["airlines"] }}
           theme={{ value: theme, onChange: pickTheme }}
@@ -145,13 +159,16 @@ export default function App() {
         >
           <ShelfLink />
           <VerifyMark id="intent-purpose-behaviour-lab" />
-        </TopMenu>
+        </TopMenu>}
       </header>
-      <main className="page">
+      <main className={tab === "playground" ? "intent-page" : "page"}>
         {error && <p className="app-error" role="alert">Could not load the lab ({error}). Is the server running?</p>}
         <p className="sr-only" role="status" aria-live="polite">{resetMsg}</p>
-        {!presenter && story && <p className="intro">{story.intro}</p>}
-        <div id={`panel-${tab}`} className="tab-panel">
+        {!presenter && story && tab !== "playground" && <p className="intro">{story.intro}</p>}
+        <div className="intent-playground-host" hidden={tab !== "playground"} aria-hidden={tab !== "playground"}>
+          <IntentPlayground active={tab === "playground"} onBack={() => select("signals")} onReset={reset} resetSignal={resetSignal} modeNoticeSeen={Boolean(modeKnown && mode)} />
+        </div>
+        {tab !== "playground" && <div id={`panel-${tab}`} className="tab-panel">
           {error ? null : !ready ? <p className="muted">Loading...</p> : (
             <>
               {presenter && tab !== "talk" && (
@@ -169,7 +186,7 @@ export default function App() {
               {tab === "talk" && <TalkTrack talk={story.talkTrack} />}
             </>
           )}
-        </div>
+        </div>}
       </main>
 
       <ModeModal mode={modeKnown && mode ? (mode === "live" ? "real" : "mock") : null} lines={MODE_LINES} storageKey="ipb-mode" />

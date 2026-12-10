@@ -4,7 +4,53 @@ import net from 'node:net';
 import http from 'node:http';
 import dns from 'node:dns';
 import dgram from 'node:dgram';
-import { installNetguard, netguardSelfTest } from '../src/netguard.js';
+import { once } from 'node:events';
+import { installNetguard, netguardSelfTest, withLocalEncoderOrigin } from '../src/netguard.js';
+
+test('the configured encoder origin is temporary, exact, and safe across overlapping runs', async (t) => {
+  const server = http.createServer((_req, res) => { res.end('{}'); });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const g = installNetguard();
+  t.after(() => g.restore());
+  await assert.rejects(fetch('http://encoder:8080/v1/embeddings'), /network blocked/);
+  const one = withLocalEncoderOrigin(url, () => Promise.all([
+    fetch(`${url}/v1/embeddings`),
+    assert.rejects(fetch('http://encoder.invalid:8080'), /network blocked/),
+    assert.rejects(fetch(`http://user@${new URL(url).host}/v1/embeddings`), /blocked|credentials|URL/i),
+    assert.rejects(fetch(url.replace('http:', 'https:') + '/v1/embeddings'), /network blocked|EPROTO|SSL|fetch failed/),
+    assert.throws(() => net.connect({ host: '192.0.2.1', port: 80 }), /network blocked/),
+  ]));
+  const two = withLocalEncoderOrigin(url, () => fetch(`${url}/v1/embeddings`));
+  await Promise.all([one, two]);
+  await assert.rejects(fetch('http://encoder:8080/v1/embeddings'), /network blocked/);
+});
+
+test('the exact named bundled encoder survives the fetch socket, while arbitrary remote hosts stay blocked', async (t) => {
+  const server = http.createServer((_req, res) => res.end('{}'));
+  server.listen(8080, '127.0.0.1');
+  try { await once(server, 'listening'); }
+  catch (error) { server.close(); t.skip(`loopback port 8080 unavailable (${error.code}); Docker's encoder check covers this exact port`); return; }
+  t.after(() => server.close());
+  // Docker supplies this name on its private network; host-only tests supply the
+  // equivalent lookup without changing /etc/hosts or contacting a name server.
+  const realLookup = dns.lookup;
+  t.mock.method(dns, 'lookup', (host, ...rest) => realLookup.call(dns, host === 'encoder' ? '127.0.0.1' : host, ...rest));
+  const g = installNetguard();
+  t.after(() => g.restore());
+  await assert.rejects(fetch('http://encoder:8080/v1/embeddings'), /network blocked/);
+  const reply = await withLocalEncoderOrigin('http://encoder:8080', () => fetch('http://encoder:8080/v1/embeddings'));
+  assert.equal(await reply.text(), '{}');
+  await withLocalEncoderOrigin('http://encoder:8080', async () => {
+    await assert.rejects(fetch('http://192.0.2.1:8080/v1/embeddings'), /network blocked/);
+    await assert.rejects(fetch('http://encoder.invalid:8080/v1/embeddings'), /network blocked/);
+    await assert.rejects(fetch('http://foo.encoder:8080/v1/embeddings'), /network blocked/);
+    await assert.rejects(fetch('http://encoder:8771/v1/embeddings'), (error) => /network blocked/.test(error.cause?.message || error.message));
+  });
+  await assert.rejects(fetch('http://encoder:8080/v1/embeddings'), /network blocked/);
+});
 
 test('self-test: every route out is refused and recorded, none reaches the network', async () => {
   const r = await netguardSelfTest();

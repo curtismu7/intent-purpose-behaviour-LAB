@@ -18,6 +18,7 @@ COPY server/package.json server/
 RUN npm ci --omit=dev -w server && npm cache clean --force
 COPY server/src server/src
 COPY server/diagrams server/diagrams
+COPY docs/specs/2026-12-08-intent-playground-scores.json docs/specs/2026-12-08-intent-playground-scores.json
 COPY --from=build /app/web/dist web/dist
 USER node
 EXPOSE 7100

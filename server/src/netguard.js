@@ -3,9 +3,34 @@
 import dns from 'node:dns';
 import net from 'node:net';
 import dgram from 'node:dgram';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { isLoopbackHost } from './safety.js';
 
 let active = null;
+const localRunOrigins = new Map();
+const encoderRun = new AsyncLocalStorage();
+const encoderNames = (origin) => {
+  const host = new URL(origin).hostname.replace(/^\[|\]$/g, '');
+  return new Set(host === 'localhost' ? ['localhost', '127.0.0.1', '::1'] : [host]);
+};
+// Real calls alone hold this reference-counted exception. One of two overlapping
+// calls finishing cannot switch off the other one's configured encoder origin.
+export async function withLocalEncoderOrigin(origin, call) {
+  const url = new URL(origin);
+  localRunOrigins.set(url.origin, (localRunOrigins.get(url.origin) || 0) + 1);
+  try { return await encoderRun.run(origin, call); }
+  finally {
+    const remaining = localRunOrigins.get(url.origin) - 1;
+    if (remaining > 0) localRunOrigins.set(url.origin, remaining);
+    else localRunOrigins.delete(url.origin);
+  }
+}
+function encoderPermits(url) {
+  const raw = encoderRun.getStore();
+  if (!localRunOrigins.has(raw)) return false;
+  const allowed = new URL(raw);
+  return allowed.protocol === url.protocol && allowed.username === url.username && allowed.password === url.password && allowed.hostname === url.hostname && (allowed.port || (allowed.protocol === 'https:' ? '443' : '80')) === (url.port || (url.protocol === 'https:' ? '443' : '80'));
+}
 
 export function installNetguard(allow = []) {
   if (active) return active;
@@ -13,7 +38,7 @@ export function installNetguard(allow = []) {
   // the shared settings). Empty by default: mock and live still make zero real
   // outbound calls. coding-agents-LAB's netguard is the reference for this shape.
   const allowed = new Set(allow.map((h) => String(h).toLowerCase()).filter(Boolean));
-  const mayLeave = (h) => isLoopbackHost(h) || allowed.has(String(h).toLowerCase());
+  const mayLeave = (h) => isLoopbackHost(h) || allowed.has(String(h).toLowerCase()) || [...localRunOrigins.keys()].some((raw) => encoderRun.getStore() === raw && encoderNames(raw).has(h));
   const attempts = [];
   const real = {
     connect: net.Socket.prototype.connect, udpConnect: dgram.Socket.prototype.connect, lookup: dns.lookup, fetch: globalThis.fetch, send: dgram.Socket.prototype.send,
@@ -49,7 +74,10 @@ export function installNetguard(allow = []) {
   };
   net.Socket.prototype.connect = function guardedConnect(...args) {
     const host = hostOf(args);
-    if (!mayLeave(host)) { attempts.push(`socket:${host}`); throw new Error(`network blocked: ${host}`); }
+    const options = Array.isArray(args[0]) ? args[0] : args;
+    const port = options.find((value) => typeof value === 'number') ?? options[0]?.port;
+    const protocol = port === 443 ? 'https:' : 'http:';
+    if (!isLoopbackHost(host) && !allowed.has(host) && !encoderPermits(new URL(`${protocol}//${host.includes(':') ? `[${host}]` : host}:${port}`))) { attempts.push(`socket:${host}`); throw new Error(`network blocked: ${host}`); }
     return real.connect.apply(this, args);
   };
   dns.lookup = function guardedLookup(host, ...rest) {
@@ -68,7 +96,7 @@ export function installNetguard(allow = []) {
   };
   globalThis.fetch = async function guardedFetch(input, init) {
     const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
-    if (!mayLeave(url.hostname)) { attempts.push(`fetch:${url.hostname}`); throw new Error(`network blocked: ${url.hostname}`); }
+    if (!mayLeave(url.hostname) && !encoderPermits(url)) { attempts.push(`fetch:${url.hostname}`); throw new Error(`network blocked: ${url.hostname}`); }
     return real.fetch(input, init);
   };
   // connect(port [, address] [, cb]) fixes the peer; a later send() with no address goes there, so the peer is checked here.
@@ -94,7 +122,7 @@ export function installNetguard(allow = []) {
       for (const [holder, name, orig] of savedResolvers) holder[name] = orig;
       dns.promises.lookup = real.plookup;
       net.Socket.prototype.connect = real.connect; dns.lookup = real.lookup; globalThis.fetch = real.fetch; dgram.Socket.prototype.send = real.send; dgram.Socket.prototype.connect = real.udpConnect;
-      active = null;
+      active = null; localRunOrigins.clear();
     },
   };
   return active;

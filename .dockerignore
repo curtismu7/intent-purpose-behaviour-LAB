@@ -6,6 +6,7 @@
 .github
 .githooks
 docs
+!docs/specs/2026-12-08-intent-playground-scores.json
 scripts
 CHANGELOG.md
 Dockerfile

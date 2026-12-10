@@ -44,11 +44,11 @@ Open http://localhost:7100/. Or in one step: `./scripts/run.sh` (installs and bu
 
 ## Settings file
 
-All standalone apps read one settings file, `~/Development/.env`, which must be mode 600. `STANDALONE_ENV` overrides its path. This lab needs none of it. It reads one optional key:
+Optional local settings live in `.env` beside `docker-compose.yml` (mode 600; never commit it). See `.env.example`. No settings file or credentials are needed for Mock.
 
-- `IPB_LAB_MODE` (optional): `mock` (default) or `live`, the mode the page opens in. The header toggle switches per visit. A bare `MODE` in the shared file is ignored, because it may belong to another app.
-
-The shared file holds no `PORT`: the lab keeps its port default in code. Admin or worker credentials never belong in that file (they live in `~/.config/demo-kit/provisioning.json`), and this lab uses none. The doctor reports whether the file exists and its mode, and never prints a value.
+- `IPB_LAB_MODE` (optional): `mock` (default) or `live`, the mode the existing pages open in. The header toggle switches per visit. A bare `MODE` is not used.
+- `IPB_INTENT_ENCODER_URL` (optional): the playground Real encoder base. Docker defaults to `http://encoder:8080`; outside Docker use a loopback or `host.docker.internal` base. No path, credentials or visitor-supplied endpoint is accepted.
+- `INTENT_MODEL_DIR` (optional): bind-mount a directory containing a previously verified model. By default, the one-time fetch uses the Compose-managed `encoder-models` volume; a one-shot ownership initializer fixes `/models` then drops UID/GID 1000 and every capability before the non-root fetch; no manual host-directory permission fix is needed. The encoder mounts the model read-only.
 
 ## Ports, and what to do if the port is taken
 
@@ -110,7 +110,13 @@ Under the **Three signals** and **On-behalf-of** tabs, the panel "What each laye
 HOST_PORT=7100 docker compose up --build -d
 ```
 
-The container publishes to 127.0.0.1 only (a test pins it). Use OrbStack, not Docker Desktop. `IPB_LAB_MODE=live` opens the page in Live mode.
+The lab container publishes to 127.0.0.1 only (a test pins it). Use OrbStack, not Docker Desktop. `IPB_LAB_MODE=live` opens the existing pages in Live mode. Open the lab through https://local.ping-devops.com:8443/intent-purpose-behaviour/ when the shared lab-proxy is running.
+
+Shelf Start or `docker compose up --build -d` starts three services: the lab, a one-shot model fetch, and the pinned llama.cpp encoder. The lab does not depend on either encoder service, so the playground's **Mock** stays usable while the model downloads, the encoder is loading, or either service has failed. The encoder publishes no host port.
+
+On first start, `encoder-model` downloads **146 MB** (146,146,432 bytes) of the pinned `nomic-embed-text-v1.5` Q8 model at revision `0188c9bf409793f810680a5a431e7b899c46104c`. It checks the exact byte count and SHA-256 before atomically renaming the file. Subsequent starts verify the existing file without downloading it. After the verified local test, including one complete catalogue cache fill, encoder RSS was approximately **261 MiB** (Docker's total reported usage, including mapped model data, was 247 MiB). The first Real request caches the catalogue in bounded batches and can take about 16 seconds; subsequent requests for the same definitions are much faster. Tests never download this model.
+
+Playground **Real** sends only the request and catalogue exemplars to the configured local encoder and returns the reported model name. It refuses a missing, misconfigured, timed-out or malformed encoder response rather than substituting Mock scores. This is intent evidence for the lab, not a tenant or gateway decision.
 
 ## Tests
 
@@ -118,7 +124,9 @@ The container publishes to 127.0.0.1 only (a test pins it). Use OrbStack, not Do
 npm test    # server (node --test), web (vitest, drives the UI against the real server), scripts
 ```
 
-On Node 26: 186 tests pass (140 server, 29 web, 17 script tests). The server tests include the shared masker's corpora (`server/test/corpus/`, copied from shared-masker 9bc664a): 3416 plain and 338 structured leak probes and 1926 ordinary strings, run through the adapter, and 598 of the probes typed into every place of every endpoint over HTTP.
+On Node 26: 1431 tests pass, with one canonical-only web test skipped (267 server, 1137 web and 27 script tests). The server tests include the shared masker's corpora (`server/test/corpus/`, copied from shared-masker 9bc664a): 3416 plain and 338 structured leak probes and 1926 ordinary strings, run through the adapter, and 598 of the probes typed into every place of every endpoint over HTTP.
+
+The shared CSS checker reports three file-level groups in the byte-pinned `agent-run/agent-run.css`, `agent-run/console.css` and `evidence/evidence.css`: colour literals/fallbacks, system-theme media queries and `!important`. They are retained deliberately: these are vendored sources, not lab-owned styling. The source hashes and their pin tests pass, and the production proxy-asset transform checks the exact JSX hashes before changing only the three known brand URLs.
 
 ## Troubleshooting
 
