@@ -13,6 +13,9 @@ Make every playground verdict and reported call readable and truthful, and make 
 5. The playground's standard TopMenu retains the app's theme control. A regression operates it in both directions and checks `data-theme`, shell rendering and persistence.
 6. `/api/story` delegates to shared `toApi(buildAutoStory(...))`. Enforced `P10`, `T5`, `S1`, `U1`, `Y1` and playground `P1`/`H1` findings are fixed without hiding rules or editing a vendored copy directly.
 7. Full tests report real counts; real Chromium screenshots at both themes and all three widths are read; the exact branch diff receives independent review; the lab PR is green and ready but unmerged.
+8. Catalogue reads and synthetic audit operations retain local-operation data but no transport-shaped request: CallLine says **No API call / No recorded request** and Run record says **No API call**.
+9. Playground Story describes the actual local comparison outcome, not a gateway Allowed/Refused contradiction or unknown hop kinds. Catalogue, encoder and result hops have specific, truthful wording, including empty selections and injected audits; the API surfaces unknown-kind diagnostics.
+10. Ordinary navigation away and back retains playground draft, selection, history and completed result; a pending answer still resolves. Explicit Reset still invalidates state and restores defaults.
 
 ## Unhappy paths
 - An empty Real selection records that no encoder request occurred and still resolves no intent.

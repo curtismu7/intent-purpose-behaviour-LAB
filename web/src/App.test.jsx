@@ -43,7 +43,7 @@ const mount = async () => {
 const tab = async (name) => {
   const playground = screen.queryByRole("button", { name: "Secondary pages" });
   if (playground) await userEvent.click(playground);
-  else if (screen.queryByTestId("console-view") || document.querySelector(".intent-playground")) await userEvent.click(await screen.findByRole("button", { name: "Secondary pages" }, {}, T));
+  else if (document.querySelector(".intent-playground")?.dataset.active === "true") await userEvent.click(await screen.findByRole("button", { name: "Secondary pages" }, {}, T));
   const nav = await screen.findByRole("navigation", { name: "Lab sections" }, {}, T);
   await userEvent.click(within(nav).getByRole("link", { name }));
 };
@@ -443,6 +443,48 @@ describe("reset and talk track", () => {
     await tab("Three signals");
     await waitFor(() => expect(screen.getByLabelText(/A key with no declared purpose is refused/)).toBeChecked(), T);
   }, 60000);
+
+  it("ordinary navigation preserves a playground draft, selection and result", { timeout: 60000 }, async () => {
+    await mount();
+    await userEvent.click(screen.getByRole("link", { name: "Intent playground" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Intent setup" }));
+    const selection = await screen.findByLabelText("Tick self_service", {}, T);
+    expect(selection).toBeChecked();
+    await userEvent.click(selection);
+    await userEvent.click(document.querySelector(".fd-footer .fd-close-btn"));
+    await userEvent.click(screen.getByTestId("console-prompt-own_booking"));
+    await screen.findByTestId("playground-verdict", {}, T);
+    const editor = screen.getByTestId("composer-input");
+    await userEvent.type(editor, "unfinished text which stays across navigation");
+    await tab("Three signals");
+    expect(document.querySelector(".intent-playground")).toHaveAttribute("data-active", "false");
+    await userEvent.click(screen.getByRole("link", { name: "Intent playground" }));
+    await screen.findByTestId("playground-verdict", {}, T);
+    expect(await screen.findAllByTestId("playground-verdict")).toHaveLength(1);
+    expect(screen.getByTestId("composer-input")).toHaveValue("unfinished text which stays across navigation");
+    await userEvent.click(screen.getByRole("button", { name: "Intent setup" }));
+    expect(await screen.findByLabelText("Tick self_service")).not.toBeChecked();
+  });
+
+  it("a pending playground answer resolves during ordinary navigation without Reset invalidation", { timeout: 60000 }, async () => {
+    let resolveScore;
+    const passthrough = globalThis.fetch;
+    globalThis.fetch = (u, init) => String(u).endsWith("/api/intents/playground") && init?.method?.toUpperCase() === "POST"
+      ? new Promise((resolve) => { resolveScore = () => passthrough(u, init).then(resolve); })
+      : passthrough(u, init);
+    try {
+      await mount();
+      await userEvent.click(screen.getByRole("link", { name: "Intent playground" }));
+      await userEvent.click(await screen.findByTestId("console-prompt-own_booking"));
+      await waitFor(() => expect(resolveScore).toBeTypeOf("function"));
+      await userEvent.type(screen.getByTestId("composer-input"), "pending draft retained");
+      await tab("Three signals");
+      await userEvent.click(screen.getByRole("link", { name: "Intent playground" }));
+      await act(async () => resolveScore());
+      expect(await screen.findByTestId("playground-verdict", {}, T)).toHaveTextContent(/no intent/i);
+      expect(screen.getByTestId("composer-input")).toHaveValue("pending draft retained");
+    } finally { globalThis.fetch = passthrough; }
+  });
 
   it("Reset on a secondary page fully resets and invalidates the hidden pending playground", { timeout: 60000 }, async () => {
     let resolveScore;

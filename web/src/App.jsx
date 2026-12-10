@@ -151,12 +151,13 @@ export default function App() {
         onReset={reset}
         extra={<><ShelfLink /><VerifyMark id="intent-purpose-behaviour-lab" /></>}
       />}
+      {error && <p className="app-error" role="alert">Could not load the lab ({error}). Is the server running?</p>}
+      <p className="sr-only" role="status" aria-live="polite">{resetMsg}</p>
       <main className={tab === "playground" ? "playground-page" : "page"}>
-        {error && <p className="app-error" role="alert">Could not load the lab ({error}). Is the server running?</p>}
-        <p className="sr-only" role="status" aria-live="polite">{resetMsg}</p>
-        {tab === "playground" ? <IntentPlayground active onBack={() => select("signals")} onReset={reset} resetSignal={resetSignal} modeNoticeSeen={Boolean(modeKnown && mode)} theme={{ value: theme, onChange: pickTheme }} fontSize={{ value: fontStep, onChange: setFontStep }} /> : <>
-        {error && <p className="app-error" role="alert">Could not load the lab ({error}). Is the server running?</p>}
-        <p className="sr-only" role="status" aria-live="polite">{resetMsg}</p>
+        <div hidden={tab !== "playground"}>
+          <IntentPlayground active={tab === "playground"} onBack={() => select("signals")} onReset={reset} resetSignal={resetSignal} modeNoticeSeen={Boolean(modeKnown && mode)} theme={{ value: theme, onChange: pickTheme }} fontSize={{ value: fontStep, onChange: setFontStep }} />
+        </div>
+        {tab !== "playground" && <>
         {!presenter && story && <p className="intro">{story.intro}</p>}
         <div id={`panel-${tab}`} className="tab-panel">
           {error ? null : !ready ? <p className="muted">Loading...</p> : (

@@ -38,5 +38,7 @@
   .intent-playground .console-journey strong::after { content: ""; }
   .intent-playground .intent-details__content { padding: 10px 0; }
   .intent-playground .intent-controls { gap: 12px; }
+  /* In the stacked details page, reserve space for the kit's jump control above the verdict. */
+  .intent-playground .playground-verdict { margin-top: 3.5rem; }
   .intent-playground .intent-table-scroll table { min-width: 480px; }
 }

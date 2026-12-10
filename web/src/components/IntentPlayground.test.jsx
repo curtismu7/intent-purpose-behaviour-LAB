@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { fireEvent, act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
@@ -84,6 +85,12 @@ const reopenSetup = async () => {
 const sendPreset = async (user, id) => { await user.click(await screen.findByTestId(`console-prompt-${id}`)); await waitFor(() => expect(requests).toHaveLength(1)); await screen.findByTestId("playground-verdict"); };
 
 describe("PingAir intent playground", () => {
+  it("reserves layout space for the chat jump control instead of covering the verdict on phones", () => {
+    const styles = readFileSync("src/playground.css", "utf8");
+    const mobile = styles.split("@media (max-width: 600px) {")[1];
+    expect(mobile).toContain(".intent-playground .playground-verdict { margin-top: 3.5rem; ");
+  });
+
   it("keeps the large selection form in the shared setup dialog, not the bounded Chat dock", async () => {
     const user = userEvent.setup(); await renderPage({ openSetup: false });
     expect(document.querySelector(".console-chat .intent-controls")).toBeNull();
@@ -285,7 +292,7 @@ describe("PingAir intent playground", () => {
     expect(globalThis.__ipbAgentProps.composer.history).toEqual([]);
   });
 
-  it("removes a pending Score's raw history when navigation cancels its later network failure", async () => {
+  it("restores the draft of a pending Score whose network failure arrives after navigation", async () => {
     let rejectScore;
     globalThis.fetch = vi.fn(async (url, init = {}) => {
       if (url === "/api/intents/playground" && init.method !== "POST") return response(cfg);
@@ -303,8 +310,8 @@ describe("PingAir intent playground", () => {
     await waitFor(() => expect(screen.getByLabelText("use its own intent selection")).toBeEnabled());
     expect(globalThis.__ipbAgentProps.composer.history).toEqual([]);
     fireEvent.keyDown(screen.getByTestId("composer-input"), { key: "ArrowUp" });
-    expect(screen.getByTestId("composer-input")).toHaveValue("");
-    expect(within(document.querySelector(".agentcol")).queryByText(/NavigationPending123/)).toBeNull();
+    expect(screen.getByTestId("composer-input")).toHaveValue(secret);
+    expect(await screen.findByRole("alert")).toHaveTextContent("could not reach this lab");
   });
 
   it("keeps the draft after a failed run, shows no verdict and offers an explicit retry", async () => {
@@ -662,7 +669,7 @@ describe("PingAir intent playground", () => {
     await waitFor(() => expect(screen.getByLabelText("use its own intent selection")).toBeEnabled());
   });
 
-  it("clears hidden evidence immediately and ignores pending Score and Compare responses before reconciliation", async () => {
+  it("retains the run across ordinary navigation while newer Score and stale Compare work reconcile", async () => {
     const pendingScores = []; const pendingCompares = [];
     globalThis.fetch = vi.fn(async (url, init = {}) => {
       if (url === "/api/intents/playground" && init.method !== "POST") return response(cfg);
@@ -680,16 +687,15 @@ describe("PingAir intent playground", () => {
     await user.click(screen.getByRole("button", { name: "Compare" }));
     await waitFor(() => expect(pendingCompares).toHaveLength(1));
     await user.click(screen.getByRole("button", { name: "Console view" }));
-    await user.click(screen.getByTestId("console-prompt-own_booking"));
-    await waitFor(() => expect(pendingScores).toHaveLength(1));
-    await user.click(screen.getByRole("button", { name: "Show details" }));
-    expect(screen.queryByText(/old hidden run/)).toBeNull();
+    expect(screen.getByTestId("playground-verdict")).toHaveTextContent("old hidden run");
     page.rerender(<IntentPlayground onReset={() => {}} active={false} />);
     page.rerender(<IntentPlayground onReset={() => {}} active />);
+    await user.click(screen.getByRole("button", { name: "Show details" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Compare" })).not.toBeDisabled());
+    await act(async () => pendingCompares[0]());
+    // Return reconciliation starts a fresh comparison; a pre-navigation comparison is not evidence for the new catalogue revision.
     expect(screen.queryByTestId("compare-results")).toBeNull();
-    await act(async () => { pendingScores[0](); pendingCompares[0](); });
-    expect(screen.queryByText(/old hidden run/)).toBeNull();
-    expect(screen.queryByTestId("compare-results")).toBeNull();
+    expect(screen.getByTestId("playground-verdict")).toHaveTextContent("old hidden run");
     await user.click(screen.getByRole("button", { name: "Compare" }));
     await waitFor(() => expect(pendingCompares).toHaveLength(2));
     await act(async () => pendingCompares[1]());

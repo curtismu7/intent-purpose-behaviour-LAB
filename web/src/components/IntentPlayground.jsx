@@ -137,8 +137,8 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
   state.current = current;
   runRef.current = run;
 
-  // Leaving the playground immediately invalidates all catalogue-dependent evidence.
-  // Returning clears it again and prevents new runs until reconciliation succeeds.
+  // Ordinary navigation is not Reset: keep the conversation, draft and pending answer.
+  // Explicit Reset is the invalidation boundary (reset() and resetSignal above).
   const [reconciling, setReconciling] = useState(false);
   const reconciliationPending = useRef(false);
   const restoreDefaultsPending = useRef(false);
@@ -157,7 +157,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
     setBusy(false); setRun(null); setError(null); setNotice(null);
     setCatalogueRevision((revision) => revision + 1);
   }, []);
-  const load = useCallback(async ({ restoreDefaults = false } = {}) => {
+  const load = useCallback(async ({ restoreDefaults = false, preserveEvidence = false } = {}) => {
     const id = ++catalogueGeneration.current;
     if (restoreDefaults) restoreDefaultsPending.current = true;
     try {
@@ -170,7 +170,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
       setConfig(cfg); setTicked(selected); setOwnIds(ownSelected);
       if (first) setThreshold(cfg.threshold);
       state.current = { ...state.current, config: cfg, ticked: selected, ownIds: ownSelected, ...(first ? { threshold: cfg.threshold } : {}) };
-      if (!first) clearEvidence();
+      if (!first && !preserveEvidence) clearEvidence();
       reconciliationPending.current = false;
       restoreDefaultsPending.current = false;
       setReconciling(false);
@@ -200,22 +200,20 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
   useEffect(() => {
     if (seenReset.current !== resetSignal) void reset({ notify: false });
   }, [resetSignal, reset]);
-  // Keep the first mount's eager load, but reconcile every return before a new run.
+  // Keep one mounted playground while secondary pages are shown. A pending answer may
+  // finish there, just as it may while Console is switched to Details.
   useEffect(() => {
-    if (!active && activeRef.current) clearEvidence(); // synchronous before passive effects: no hidden stale interval
     activeRef.current = active;
     if (active && state.current.config) {
-      const resetLoadPending = reconciliationPending.current;
-      clearEvidence();
       setReconciling(true);
       reconciliationPending.current = true;
       // Reset also runs while hidden: do not supersede its defaults-restoring load.
-      if (resetLoadPending) return;
-      void load();
+      if (restoreDefaultsPending.current) return;
+      void load({ preserveEvidence: true });
       return;
     }
-    if (active || !state.current.config) void load();
-  }, [active, load, clearEvidence]);
+    if (!state.current.config) void load();
+  }, [active, load]);
 
   const live = useRevealedHops({ hops: run?.result?.hops || [], runKey: run?.key || "" });
   const submit = useCallback(async (text, override = null) => {
@@ -388,7 +386,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
       agent={<AgentColumn key={resetN} agent={{ initials: "PA", name: "PingAir passenger-service agent", actingFor: "an airline passenger-service operator" }} now={nowOf(live)} live={live} status={busy ? "running" : result ? "done" : error ? "refused" : "ready"}
         starter={{ title: "Which intents does this agent need?", blurb: "Pick a PingAir request, tick intents and see the evidence. A score is not a gateway decision." }}
         turns={run ? [{ id: run.key, you: run.displayText || run.text, working: busy || !result, result: run.result, steps: live.shown }] : []}
-        renderTurn={(turn, kit) => <PlaygroundTurn turn={turn} {...kit} />}
+        renderTurn={(turn, kit) => <PlaygroundTurn key={turn.id} turn={turn} {...kit} />}
         composer={{ kind: "chat", multiLine: true, value: draft, onChange: setDraft, onSubmit: () => submit(draft), running: busy || reconciling, maxLength: 2000, placeholder: "Ask a PingAir passenger-service request", history, step: { disabled: !step, onStep: () => { if (step) live.stepForward(); }, title: "Reveal one recorded evidence entry; sends nothing" }, suggestions: { items: config.presets } }} />}
       layoutProps={{ evidence }} details={(slot) => <div className="intent-details">{slot}<div className="intent-details__content"><ScoreEvidence result={result} /><Compare body={compareBody} disabled={busy || reconciling} resetKey={`${active}:${resetN}:${catalogueRevision}`} reconciling={reconciling} /></div></div>}
       overlays={<><FloatingDialog isOpen={setupOpen} onClose={() => setSetupOpen(false)} title="Intent setup" defaultWidth={640} defaultHeight={700} storageKey="ipb-playground-setup">{panels}</FloatingDialog>{error && <div className="intent-error" role="alert">{error}<button type="button" onClick={() => { const retry = retryOperation.current; if (!retry) return; if (retry.kind === "add") void addBulk(true); else if (retry.kind === "score" && active && !reconciling) { preservedDraft.current = retry.restoreDraft; void submit(retry.text, { retry: true }); } }}>Retry</button></div>}<ModeModal mode={mode} suppress={!active || modeNoticeSeen} storageKey="ipb-playground-mode" lines={{ mock: "MOCK: offline recorded scores; free text uses the labelled word-overlap stand-in. This is a lab comparison, never a gateway decision.", real: "REAL: scores come from your owner-configured local encoder with a five-second timeout. No tenant or gateway is called; failures never fall back to Mock." }} /></>}
