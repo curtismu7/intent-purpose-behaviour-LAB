@@ -47,6 +47,7 @@ test('no shipped text names a real customer, company or tenant', () => {
     'web/src/story/storyPhrases.js',
     'web/src/agent-run/ConsoleViews.test.jsx',
     'web/src/agent-run/TopologyView.jsx',
+    'web/src/agent-run/README.md',
   ].map((file) => path.join(root, file)));
   const hits = [];
   const walk = (dir) => {

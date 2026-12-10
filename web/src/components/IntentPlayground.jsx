@@ -2,20 +2,24 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ConsoleViews, { nextConsoleStep } from "../agent-run/ConsoleViews.jsx";
 import AgentColumn from "../agent-run/AgentColumn.jsx";
 import EvidenceColumn from "../agent-run/EvidenceColumn.jsx";
+import CopyButton from "../agent-run/CopyButton.jsx";
+import PingSpinner from "../agent-run/PingSpinner.jsx";
 import useRevealedHops from "../agent-run/useRevealedHops.js";
 import { nowOf } from "../agent-run/nowLine.js";
 import { Json } from "./JsonPane.jsx";
 import { getJson, postJson, putJson } from "../api";
 import ModeModal from "../mode-modal/ModeModal.jsx";
+import FloatingDialog from "../floating-dialog/FloatingDialog.jsx";
+import "../playground.css";
 
 const INTRO = {
-  title: "Which intents should this agent have?",
-  summary: "Play with PingAir passenger-service requests. Compare the selected intents with the whole catalogue and see what a policy would read. This lab does not ask a gateway to decide.",
+  title: "PingAir intent playground",
+  summary: "Compare a request with PingAir intents. A score is evidence, not a gateway decision.",
   steps: [
-    { label: "You ask", text: "Pick a PingAir preset to fill Chat and send at once, or type a request and press Send." },
-    { label: "You select", text: "Tick the intents the agent should have. Change the lab threshold or inherit the application's selection instead." },
-    { label: "The lab compares", text: "Mock replays recorded cosine scores; Real asks your local encoder. Free text uses the labelled word-overlap stand-in only in Mock." },
-    { label: "You inspect", text: "Show details keeps this agent and run. Activity and Compare reveal the recorded Request, Response and differences." },
+    { label: "Ask", text: "Choose a preset or type a request; Send runs it." },
+    { label: "Select", text: "Open Intent setup to tick intents or change the threshold." },
+    { label: "Compare", text: "Mock replays scores. Real asks only your local encoder." },
+    { label: "Inspect", text: "Show Activity, or open Show details to compare selections." },
   ],
   apis: [
     { term: "Score a request", description: "Scores the request against the selected intents and returns evidence, not a gateway decision.", example: "POST /api/intents/playground" },
@@ -23,14 +27,38 @@ const INTRO = {
   ],
 };
 
+function PlaygroundTurn({ turn, showSteps, thinking, stepsNode, mark }) {
+  return <li className="turn" data-testid="turn">
+    <div className="turn__you"><span className="avatar" aria-hidden="true">You</span><p className="turn__said">{turn.you}</p></div>
+    <div className="turn__agent">{mark}<div className="turn__body">
+      {stepsNode}
+      {thinking ? <PingSpinner size={44} label="Comparing the request with the selected intents. No verdict yet." /> : <div className="turn__answer" data-testid="turn-answer">
+        {turn.result && <VerdictCard result={turn.result} />}
+        <div className="turn__tools">{turn.result && <CopyButton text={turn.result.summary} label="Copy reply" />}</div>
+      </div>}
+    </div></div>
+  </li>;
+}
+
+function VerdictCard({ result }) {
+  if (!result) return null;
+  const acting = result.verdict.includes("would act");
+  const word = acting ? "Would act" : result.verdict === "ordinary work" ? "Ordinary work" : "No intent";
+  const state = acting ? "acting" : result.verdict === "ordinary work" ? "ordinary" : "none";
+  return <section className="playground-verdict" data-testid="playground-verdict" data-state={state} aria-label="Playground verdict">
+    <p className="playground-verdict__result"><span data-testid="playground-verdict-shape" className="playground-verdict__shape" aria-hidden="true">{acting ? "▲" : "○"}</span><strong data-testid="playground-verdict-word">{word}</strong><output data-testid="playground-verdict-score" aria-label="Effective intent score">{result.effectiveScore == null ? "none" : result.effectiveScore.toFixed(4)}</output></p>
+    <p className="playground-verdict__intent">Effective intent: <code data-testid="effective-winner">{result.effectiveWinner || "none"}</code></p>
+    <p className="muted">{result.summary}</p>
+    <p className="intent-evidence__tokens muted" data-testid="tokenless-explanation">No token is issued: this run is only an intent comparison, with no identity, delegated access or gateway flow.</p>
+  </section>;
+}
+
 function ScoreEvidence({ result }) {
   if (!result) return null;
-  const higherUnticked = result.excluded.filter((row) => !result.effectiveWinner || row.score > result.effectiveScore);
+  const higherUnticked = (result.excluded || []).filter((row) => !result.effectiveWinner || row.score > result.effectiveScore);
   return <section className="intent-evidence panel" aria-label="Intent scoring evidence">
     <h2>Intent result</h2>
-    <p className="intent-verdict" data-verdict={result.verdict}><strong>{result.verdict}</strong>{result.effectiveWinner && <> · <code data-testid="effective-winner">{result.effectiveWinner}</code> {result.effectiveScore.toFixed(4)}</>}</p>
     <p className="muted">Winner across the whole catalogue: <code>{result.winner || "none"}</code> {result.score == null ? "none" : result.score.toFixed(4)}; next <code>{result.runnerUp || "none"}</code> {result.runnerUpScore == null ? "none" : result.runnerUpScore.toFixed(4)}. Verdict and margin use only ticked intents.</p>
-    <p className="muted">{result.summary}</p>
     <p className="muted">{result.explanation} {result.recorded && `Recorded ${result.recorded}.`} {result.model && `Model: ${result.model}.`} {result.labThreshold}</p>
     <div className="intent-table-scroll"><table className="tbl"><caption>Every ticked intent, with the lab threshold and policy context names</caption><thead><tr><th>Intent</th><th>Score / threshold</th><th>Pattern hits</th><th>Policy fields</th></tr></thead><tbody>
       {result.evidence.map((row) => <tr key={row.id}><th scope="row"><code>{row.id}</code><br /><span className="muted">{row.acts ? "Acting" : "Non-acting"}</span></th><td>{row.score.toFixed(4)}<br /><span className="muted">{row.above ? "at or above" : "below"} {result.threshold.toFixed(2)}</span></td><td>{row.patterns.length ? row.patterns.map((pattern) => <code key={pattern}>{pattern}</code>) : "none"}</td><td><code>context.intents.{row.id}</code><br /><code>context.intent_patterns.{row.id}</code></td></tr>)}
@@ -75,7 +103,7 @@ function SelectionList({ title, ids, intents, onChange, agent = false, disabled 
   return <fieldset className="intent-selection" disabled={disabled}><legend>{title} ({ids.length})</legend><div className="intent-list">{intents.map((intent) => <label className="inline" key={intent.name}><input type="checkbox" aria-label={`${agent ? "Agent " : "Tick "}${intent.name}`} checked={ids.includes(intent.name)} onChange={() => onChange(ids.includes(intent.name) ? ids.filter((id) => id !== intent.name) : [...ids, intent.name])} /><code>{intent.name}</code><span className="muted">{intent.acts ? "Acting" : "non-acting"}</span></label>)}</div></fieldset>;
 }
 
-export default function IntentPlayground({ active = true, onBack, onReset, resetSignal = 0, modeNoticeSeen = false }) {
+export default function IntentPlayground({ active = true, onBack, onReset, resetSignal = 0, modeNoticeSeen = false, theme, fontSize }) {
   const [config, setConfig] = useState(null);
   const [draft, setDraft] = useState("");
   const [mode, setMode] = useState("mock");
@@ -92,6 +120,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
   const [resetN, setResetN] = useState(0);
   const [catalogueRevision, setCatalogueRevision] = useState(0);
   const [loadError, setLoadError] = useState(null);
+  const [setupOpen, setSetupOpen] = useState(false);
   const generation = useRef(0);
   const catalogueGeneration = useRef(0);
   const busyRef = useRef(false);
@@ -101,6 +130,8 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
   const requestText = useRef(null);
   const pendingScoreText = useRef(null);
   const preservedDraft = useRef(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
   const retryOperation = useRef(null);
   const current = { config, ticked, threshold, inherit, own, ownIds, mode };
   state.current = current;
@@ -132,7 +163,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
     try {
       const cfg = await getJson("/api/intents/playground");
       if (!mounted.current || catalogueGeneration.current !== id) return;
-      const first = restoreDefaults || !state.current.config;
+      const first = restoreDefaults || restoreDefaultsPending.current || !state.current.config;
       const available = new Set(cfg.catalogue.map((intent) => intent.name));
       const selected = first ? cfg.startingSelection : state.current.ticked.filter((id) => available.has(id));
       const ownSelected = first ? null : state.current.ownIds?.filter((id) => available.has(id)) ?? null;
@@ -157,7 +188,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
     preservedDraft.current = null;
     requestText.current = null;
     retryOperation.current = null;
-    setMode("mock"); setBusy(false); setRun(null); setDraft(""); setHistory([]); setError(null); setNotice(null); setInherit(false); setOwn(false); setOwnIds(null); setResetN((n) => n + 1);
+    setMode("mock"); setBusy(false); setRun(null); setDraft(""); setHistory([]); setError(null); setNotice(null); setSetupOpen(false); setInherit(false); setOwn(false); setOwnIds(null); setResetN((n) => n + 1);
     state.current = { ...state.current, mode: "mock", inherit: false, own: false, ownIds: null };
     // Parent Reset returns the signal it publishes, so self-Reset marks that signal handled first.
     if (notify && onReset) {
@@ -190,9 +221,11 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
   const submit = useCallback(async (text, override = null) => {
     // Each retry is bound to the operation and generation that failed it.
     const retry = override?.retry === true;
+    let retryDraft;
     if (retry) {
       const pending = retryOperation.current;
       if (!pending || pending.kind !== "score" || pending.generation !== generation.current) return false;
+      retryDraft = pending.restoreDraft;
       retryOperation.current = null;
     }
     // Rescore receives the just-edited control as an override: do not build the body from the previous render.
@@ -207,9 +240,8 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
       : { intentIds: application };
     const body = { text, threshold: at, mode: scoringMode, ...selection };
     const runKey = `score-${id}`;
-    // ConsoleViews publishes a preset's synchronous fill before calling submit.
     // Retry resends the submitted text, then leaves any older draft in place on failure.
-    const restoreDraft = preservedDraft.current;
+    const restoreDraft = retry ? retryDraft : preservedDraft.current ?? draftRef.current;
     preservedDraft.current = null;
     if (!retry) retryOperation.current = null;
     requestText.current = text; // Resubmission only; completed transcript and history use the sanitized reply.
@@ -232,18 +264,20 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
       if (generation.current !== id) return false; // Reset, mode change or a newer run owns this screen.
       pendingScoreText.current = null;
       if (answer.ok) {
-        setRun({ text, displayText: answer.body.text, key: runKey, result: answer.body });
+        // The result arrives after the empty pending run. A distinct reveal phase lets the
+        // canonical hook consume these newly available records instead of retaining zero hops.
+        setRun({ text, displayText: answer.body.text, key: `${runKey}:result`, result: answer.body });
         setHistory((old) => {
           const prior = old.lastIndexOf(text);
           const replaced = prior < 0 ? [...old, answer.body.text] : old.map((entry, index) => index === prior ? answer.body.text : entry);
           return replaced.filter((entry, index) => entry !== replaced[index - 1]);
         });
       } else {
-        fail(answer.body.message || answer.body.detail || answer.body.error || "The run failed.", restoreDraft ?? text);
+        fail(answer.body.message || answer.body.detail || answer.body.error || "The run failed.", restoreDraft ?? "");
       }
       return answer.ok;
     } catch {
-      if (generation.current === id) fail("The run could not reach this lab. Your draft has been restored; no verdict was produced.", restoreDraft ?? text);
+      if (generation.current === id) fail("The run could not reach this lab. Your draft has been restored; no verdict was produced.", restoreDraft ?? "");
       return false;
     } finally {
       if (generation.current === id) { busyRef.current = false; setBusy(false); }
@@ -268,7 +302,7 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
     const next = Number(value); setThreshold(next); state.current = { ...state.current, threshold: next }; rescore({ threshold: next });
   };
   const changeMode = (next) => {
-     if (busyRef.current || reconciling || !active) return; // the TopMenu mode buttons do not own a busy prop
+    if (busyRef.current || reconciling || !active) return; // the TopMenu mode buttons do not own a busy prop
     generation.current += 1; busyRef.current = false;
     requestText.current = null;
     preservedDraft.current = null;
@@ -339,20 +373,25 @@ export default function IntentPlayground({ active = true, onBack, onReset, reset
     <button type="button" className="chip" onClick={() => rescore({})} aria-disabled={!run || busy || reconciling || !active}>Score the last request</button>
     {notice && <div role="dialog" aria-label="bulk_cancellation added" className="intent-notice"><p>{notice}</p><button type="button" className="chip" onClick={() => { const preset = config.presets.find((p) => p.id === "bulk_cancel"); setDraft(preset.text); void submit(preset.text); }}>Score the cancellation</button><button type="button" className="chip" onClick={() => setNotice(null)}>Dismiss</button></div>}
   </div>;
-  if (loadError) return <p className="app-error" role="alert">Could not load the intent playground ({loadError}). <button type="button" onClick={() => load({ restoreDefaults: restoreDefaultsPending.current })}>Try again</button></p>;
-  if (!config) return <p className="muted">Loading the intent playground…</p>;
+  if (loadError) return <div className="console-view"><p className="app-error" role="alert">Could not load the intent playground ({loadError}). <button type="button" onClick={() => load({ restoreDefaults: restoreDefaultsPending.current })}>Try again</button></p></div>;
+  if (!config) return <div className="console-view"><p className="muted">Loading the intent playground…</p></div>;
   const evidence = <><EvidenceColumn JsonView={Json} working={busy || live.playing} hops={run?.result?.hops || []} shown={live.shown} started={Boolean(run)} selected={null} onSelect={() => {}} onCloseDetail={() => {}} runKey={run?.key} onReplay={live.replay} saveTurns={[]} flowControls={live} onSkip={live.skip} decision={null} real={mode === "real"} starterCast={[{ id: "browser", label: "You" }, { id: "encoder", label: mode === "real" ? "Local encoder" : "Recorded scores" }]} /></>;
-  return <div className="intent-playground" data-active={active}>
-    <ConsoleViews graph={graph} externalHeader={!active} labId="intent-purpose-behaviour-LAB" prompts={config.presets} usedPrompts={history} busy={busy || reconciling || live.playing} onFill={(text) => { preservedDraft.current = draft; setDraft(text); }} onAsk={submit}
-      shellBar={{ brand: { mark: "IPB", name: "Intent playground · PingAir", href: "#playground" }, mode: { value: mode, onChange: changeMode, realAvailable: config.realAvailable }, onReset: () => reset(), extra: active && onBack ? <button type="button" className="tbtn" onClick={onBack}>Secondary pages</button> : null }}
+  const capturePresetDraft = (event) => {
+    // Capture before the kit's visible preset fill replaces the controlled value.
+    if (!busy && !reconciling && !live.playing && event.target.closest(".console-prompt")) preservedDraft.current = draftRef.current;
+  };
+  return <div className="intent-playground" data-active={active} onClickCapture={capturePresetDraft}>
+    <ConsoleViews graph={graph} externalHeader={!active} labId="intent-purpose-behaviour-LAB" prompts={config.presets} usedPrompts={history} busy={busy || reconciling || live.playing}
+            shellBar={{ brand: { mark: "IPB", name: "Intent playground · PingAir", href: "#playground" }, mode: { value: mode, onChange: changeMode, realAvailable: config.realAvailable }, theme, fontSize, onReset: () => reset(), extra: { node: <><button type="button" className="tbtn" aria-haspopup="dialog" aria-expanded={setupOpen} onClick={() => setSetupOpen(true)}>Intent setup</button>{active && onBack && <button type="button" className="tbtn" onClick={onBack}>Secondary pages</button>}</>, sheet: <><button type="button" className="tbtn" aria-haspopup="dialog" aria-expanded={setupOpen} data-top-menu-close onClick={() => setSetupOpen(true)}>Intent setup</button>{active && onBack && <button type="button" className="tbtn" data-top-menu-close onClick={onBack}>Secondary pages</button>}</> } }}
       run={{ hops: run?.result?.hops || [], shown: live.shown, live, selected: null, onSelect: () => {}, runKey: run?.key, JsonView: Json, mode }}
       intro={{ ...INTRO, step: (hop) => hop?.n === 1 ? `${mode === "real" ? "Real local encoder" : "Mock recorded scores"} · no gateway call` : "Lab comparison only; no tokens and no gateway decision" }}
       agent={<AgentColumn key={resetN} agent={{ initials: "PA", name: "PingAir passenger-service agent", actingFor: "an airline passenger-service operator" }} now={nowOf(live)} live={live} status={busy ? "running" : result ? "done" : error ? "refused" : "ready"}
         starter={{ title: "Which intents does this agent need?", blurb: "Pick a PingAir request, tick intents and see the evidence. A score is not a gateway decision." }}
-        turns={run ? [{ id: run.key, you: result ? run.displayText : run.text, working: busy || !result, text: result?.summary, steps: live.shown }] : []}
-        composer={{ kind: "chat", multiLine: true, value: draft, onChange: setDraft, onSubmit: () => submit(draft), running: busy || reconciling, maxLength: 2000, placeholder: "Ask a PingAir passenger-service request", history, step: { disabled: !step, onStep: () => { if (step) live.stepForward(); }, title: "Reveal one recorded evidence entry; sends nothing" }, suggestions: { items: config.presets } }} panel={panels} />}
-      layoutProps={{ evidence }} details={(slot) => <main id="main" className="intent-details">{slot}<div className="intent-details__content"><ScoreEvidence result={result} /><Compare body={compareBody} disabled={busy || reconciling} resetKey={`${active}:${resetN}:${catalogueRevision}`} reconciling={reconciling} /></div></main>}
-      overlays={<>{error && <div className="intent-error" role="alert">{error}<button type="button" onClick={() => { const retry = retryOperation.current; if (!retry) return; if (retry.kind === "add") void addBulk(true); else if (retry.kind === "score" && active && !reconciling) { preservedDraft.current = retry.restoreDraft; void submit(retry.text, { retry: true }); } }}>Retry</button></div>}<ModeModal mode={mode} suppress={!active || modeNoticeSeen} storageKey="ipb-playground-mode" lines={{ mock: "MOCK: offline recorded scores; free text uses the labelled word-overlap stand-in. This is a lab comparison, never a gateway decision.", real: "REAL: scores come from your owner-configured local encoder with a five-second timeout. No tenant or gateway is called; failures never fall back to Mock." }} /></>}
+        turns={run ? [{ id: run.key, you: run.displayText || run.text, working: busy || !result, result: run.result, steps: live.shown }] : []}
+        renderTurn={(turn, kit) => <PlaygroundTurn turn={turn} {...kit} />}
+        composer={{ kind: "chat", multiLine: true, value: draft, onChange: setDraft, onSubmit: () => submit(draft), running: busy || reconciling, maxLength: 2000, placeholder: "Ask a PingAir passenger-service request", history, step: { disabled: !step, onStep: () => { if (step) live.stepForward(); }, title: "Reveal one recorded evidence entry; sends nothing" }, suggestions: { items: config.presets } }} />}
+      layoutProps={{ evidence }} details={(slot) => <div className="intent-details">{slot}<div className="intent-details__content"><ScoreEvidence result={result} /><Compare body={compareBody} disabled={busy || reconciling} resetKey={`${active}:${resetN}:${catalogueRevision}`} reconciling={reconciling} /></div></div>}
+      overlays={<><FloatingDialog isOpen={setupOpen} onClose={() => setSetupOpen(false)} title="Intent setup" defaultWidth={640} defaultHeight={700} storageKey="ipb-playground-setup">{panels}</FloatingDialog>{error && <div className="intent-error" role="alert">{error}<button type="button" onClick={() => { const retry = retryOperation.current; if (!retry) return; if (retry.kind === "add") void addBulk(true); else if (retry.kind === "score" && active && !reconciling) { preservedDraft.current = retry.restoreDraft; void submit(retry.text, { retry: true }); } }}>Retry</button></div>}<ModeModal mode={mode} suppress={!active || modeNoticeSeen} storageKey="ipb-playground-mode" lines={{ mock: "MOCK: offline recorded scores; free text uses the labelled word-overlap stand-in. This is a lab comparison, never a gateway decision.", real: "REAL: scores come from your owner-configured local encoder with a five-second timeout. No tenant or gateway is called; failures never fall back to Mock." }} /></>}
     />
   </div>;
 }

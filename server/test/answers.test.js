@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { withServer } from './helpers.js';
 import { maskDeep, maskFlow } from '../src/mask.js';
 import { DIAGRAM_NAMES, buildDiagram } from '../src/diagramData.js';
-import { buildStory } from '../src/story.js';
+import { buildPlaygroundStory, buildStory } from '../src/story.js';
 import { loadCast, VERTICALS } from '../src/cast.js';
 import { IDJAG_SCENARIOS, OBO_SCENARIOS, runIdJag, runObo } from '../src/oauth.js';
 import { MOCK_TABLE } from '../src/mockTable.js';
@@ -43,7 +43,7 @@ test('over HTTP: info, health, diagram, story, runs and reset answers are what t
   await withServer(async (url) => {
     const get = async (p) => (await fetch(`${url}${p}`, { headers: { 'x-workspace': 'w-0123456789abcdef' } })).json();
     const cast = loadCast('/nonexistent/customer.config.json', 'finance');
-    assert.deepEqual(await get('/api/story?vertical=finance'), JSON.parse(JSON.stringify(buildStory(cast, 'finance'))));
+    assert.deepEqual(await get('/api/story?vertical=finance'), JSON.parse(JSON.stringify(await buildPlaygroundStory(buildStory(cast, 'finance')))));
     assert.deepEqual(await get('/api/diagram?name=three-signals&vertical=finance'), JSON.parse(JSON.stringify(buildDiagram(cast, 'three-signals'))));
     const info = await get('/api/info');
     assert.deepEqual(Object.keys(info).sort(), ['mode', 'modes', 'realAvailable', 'realReason', 'release', 'simulated', 'source', 'unverified']);

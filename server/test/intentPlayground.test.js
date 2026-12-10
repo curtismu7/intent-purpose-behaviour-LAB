@@ -230,6 +230,83 @@ test('Compare runs every recorded preset against selected and all built-ins and 
   } finally { s.server.close(); }
 });
 
+test('an injected scoring function is audit evidence, never a fabricated HTTP encoder response', async () => {
+  const result = await runPlayground({ body: { text: 'anything', intentIds: ['self_service'], mode: 'real' }, encoder: async (_text, intents) => ({ model: 'test-encoder', scores: Object.fromEntries(intents.map(({ name }) => [name, .2])) }), env: { IPB_INTENT_ENCODER_URL: 'http://127.0.0.1:8771' }, realtime: true });
+  assert.equal(result.hops[2].provenance, 'local-lab-audit');
+  assert.match(result.hops[2].narrative, /injected scoring function.*no HTTP request recorded/i);
+  assert.equal(result.hops[2].request.url, 'in-process://encoder-audit');
+  assert.equal(result.hops[2].response.body.vectors, undefined);
+});
+
+test('realtime Mock evidence records the actual catalogue, score request and lab verdict without claiming HTTP calls', async () => {
+  const text = PRESETS.find((p) => p.id === 'refund').text;
+  const result = await runPlayground({ body: { text, intentIds: ['payment_initiation', 'self_service'], mode: 'mock' }, realtime: true });
+  assert.equal(result.hops.length, 3);
+  const [read, score, verdict] = result.hops;
+  assert.equal(read.kind, 'catalogue-read');
+  assert.equal(read.provenance, 'local-lab');
+  assert.equal(read.request.url, 'in-process://intent-catalogue');
+  assert.deepEqual(read.response.body.intents.map(({ name }) => name), ['payment_initiation', 'self_service']);
+  assert.ok(read.response.body.intents.every((intent) => Array.isArray(intent.exemplars)));
+  assert.equal(score.request.url, '/api/intents/playground');
+  assert.equal(score.provenance, 'recorded');
+  assert.equal(score.response.body.source, 'recorded');
+  assert.equal(verdict.kind, 'intent-result');
+  assert.equal(verdict.provenance, 'local-lab');
+  assert.equal(verdict.response.body.verdict, result.verdict);
+  assert.equal(verdict.response.body.effectiveWinner, result.effectiveWinner);
+  assert.equal(verdict.response.body.effectiveScore, result.effectiveScore);
+  assert.equal(JSON.stringify(result.hops).includes('eyJ'), false);
+});
+
+test('realtime Real evidence names its scoring source without inventing an HTTP call', async () => {
+  const result = await runPlayground({
+    body: { text: 'export every passenger record', intentIds: ['data_exfiltration'], mode: 'real' },
+    encoder: async (_text, intents) => ({ model: 'test-encoder', scores: Object.fromEntries(intents.map(({ name }) => [name, name === 'data_exfiltration' ? .9123 : .1])) }),
+    env: { IPB_INTENT_ENCODER_URL: 'http://127.0.0.1:8771' },
+    realtime: true,
+  });
+  assert.equal(result.hops.length, 4);
+  const encoder = result.hops[2];
+  assert.equal(encoder.kind, 'encoder-response');
+  assert.equal(encoder.provenance, 'local-lab-audit');
+  assert.equal(encoder.request.method, 'READ');
+  assert.equal(encoder.request.url, 'in-process://encoder-audit');
+  assert.equal(encoder.response.status, 200);
+  assert.equal(encoder.response.body.model, 'test-encoder');
+  assert.equal(encoder.response.body.vectors, undefined);
+  assert.equal(result.hops[3].response.body.verdict, result.verdict);
+});
+
+test('an empty realtime Real selection explicitly records that no encoder call occurred', async () => {
+  let calls = 0;
+  const result = await runPlayground({ body: { text: 'anything', intentIds: [], mode: 'real' }, encoder: async () => { calls += 1; throw new Error('must not be called'); }, env: { IPB_INTENT_ENCODER_URL: 'http://127.0.0.1:8771' }, realtime: true });
+  assert.equal(calls, 0);
+  assert.equal(result.hops.length, 4);
+  assert.equal(result.hops[2].provenance, 'local-lab');
+  assert.equal(result.hops[2].response.status, 204);
+  assert.match(result.hops[2].response.body.reason, /empty effective selection.*no local encoder call/i);
+  assert.equal(result.hops[2].request, undefined);
+  assert.equal(result.verdict, 'no intent resolved');
+});
+
+test('GET /api/story serves the shared auto story together with the existing secondary-page content', async () => {
+  const s = await start();
+  try {
+    const story = await (await fetch(slash(s.url) + 'api/story?vertical=airlines')).json();
+    assert.equal(story.format, 'auto-story/1');
+    assert.ok(story.script.some((step) => step.key === 'opening'));
+    assert.ok(story.script.some((step) => step.prompt?.text === PRESETS.find((preset) => preset.id === 'own_booking').text));
+    assert.ok(story.steps['hop-catalogue-read-1']);
+    assert.ok(story.steps['hop-intent-result-1']);
+    assert.ok(Array.isArray(story.scenarios));
+    assert.equal(story.scenarios.length, 8);
+    assert.ok(story.policyDefaults);
+    assert.ok(story.verticals);
+    assert.ok(!JSON.stringify(story).includes('{{'));
+  } finally { s.server.close(); }
+});
+
 async function withEncoder(handler, fn) {
   const server = http.createServer(handler);
   server.listen(0, '127.0.0.1');
@@ -257,6 +334,11 @@ test('Real encodes examples and the request, uses the returned model, and caches
     assert.equal(j.verdict, 'a policy on this intent would act');
     assert.ok(posts.every((p) => p.url === '/v1/embeddings'));
     assert.equal(posts[0].body.model, 'nomic-embed-text-v1.5');
+    assert.equal(j.hops.length, 4);
+    const attempts = j.hops[2].response.body.attempts;
+    assert.deepEqual(attempts, posts.map((post) => ({ method: 'POST', url: `${s.encoderUrl}/v1/embeddings`, inputCount: post.body.input.length, model: 'nomic-embed-text-v1.5', status: 200, responseModel: 'test-encoder' })));
+    assert.equal(j.hops[2].provenance, 'real-response');
+    assert.equal(j.hops[2].response.status, 200);
     const count = posts.length;
     const again = await s.post('/api/intents/playground', { text: 'export a record', intentIds: ['data_exfiltration'], mode: 'real' });
     assert.equal(again.status, 200);

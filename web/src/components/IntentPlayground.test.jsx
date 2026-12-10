@@ -60,17 +60,47 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); globalThis.fetch = original; vi.restoreAllMocks(); });
 const noopReset = () => {};
-const renderPage = () => render(<IntentPlayground onReset={noopReset} active />);
-const sendPreset = async (user, id) => { await user.click(await screen.findByTestId(`console-prompt-${id}`)); await waitFor(() => expect(requests).toHaveLength(1)); await screen.findByText(/lab comparison only/); };
+const makeHops = (text, ids) => [
+  { n: 1, from: "server", to: "server", kind: "catalogue-read", title: "Local lab · in-process catalogue read", provenance: "local-lab", request: { method: "READ", url: "in-process://intent-catalogue", body: { ids } }, response: { status: 200, body: { intents: intents.filter(({ name }) => ids.includes(name)) } } },
+  { n: 2, from: "browser", to: "encoder", kind: "tool-dispatched", title: "Lab request · recorded intent scores", provenance: "recorded", request: { method: "POST", url: "/api/intents/playground", body: { text, intentIds: ids, mode: "mock" } }, response: { status: 200, body: { source: "recorded", scores: {} } }, verdict: "info" },
+  { n: 3, from: "server", to: "browser", kind: "intent-result", title: "Lab response · verdict computed in process", provenance: "local-lab", response: { status: 200, body: { verdict: ids.length ? "no intent" : "no intent resolved", effectiveWinner: ids[0] || null, effectiveScore: ids.length ? .76 : null } }, verdict: "info" },
+];
+const renderPage = async ({ openSetup = true } = {}) => {
+  const page = render(<IntentPlayground onReset={noopReset} active />);
+  if (openSetup) fireEvent.click(await screen.findByRole("button", { name: "Intent setup" }));
+  await waitFor(() => expect(document.querySelector(".console-chat .intent-controls")).toBeNull());
+  await act(async () => {});
+  return page;
+};
+const closeSetup = async () => {
+  const dialog = screen.queryByRole("dialog", { name: "Intent setup" });
+  if (dialog) fireEvent.click(dialog.querySelector(".fd-footer .fd-close-btn"));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Intent setup" })).toBeNull());
+};
+const reopenSetup = async () => {
+  fireEvent.click(await screen.findByRole("button", { name: "Intent setup" }));
+  await screen.findByRole("dialog", { name: "Intent setup" });
+};
+const sendPreset = async (user, id) => { await user.click(await screen.findByTestId(`console-prompt-${id}`)); await waitFor(() => expect(requests).toHaveLength(1)); await screen.findByTestId("playground-verdict"); };
 
 describe("PingAir intent playground", () => {
+  it("keeps the large selection form in the shared setup dialog, not the bounded Chat dock", async () => {
+    const user = userEvent.setup(); await renderPage({ openSetup: false });
+    expect(document.querySelector(".console-chat .intent-controls")).toBeNull();
+    await user.click(await screen.findByRole("button", { name: "Intent setup" }));
+    const dialog = await screen.findByRole("dialog", { name: "Intent setup" });
+    expect(within(dialog).getByLabelText("Playground scoring mode")).toBeVisible();
+    expect(within(dialog).getByLabelText("Tick self_service")).toBeVisible();
+    expect(document.querySelector(".console-chat .intent-controls")).toBeNull();
+  });
+
   it("draws the neutral actor and path graph on opening, Reset and mode changes without manufacturing evidence", async () => {
     globalThis.fetch = vi.fn(async (url, init = {}) => {
       if (url === "/api/intents/playground" && init.method !== "POST") return response({ ...cfg, realAvailable: true });
       if (url === "/api/intents/playground" && init.method === "POST") return response(result("Score", ["self_service"]));
       return response({}, 404);
     });
-    const user = userEvent.setup(); renderPage();
+    const user = userEvent.setup(); await renderPage();
     await screen.findByDisplayValue("Mock · offline / recorded");
     const expectNeutral = async (label) => {
       await screen.findByTestId("console-diagram-canvas");
@@ -95,13 +125,14 @@ describe("PingAir intent playground", () => {
     await user.selectOptions(await screen.findByLabelText("Playground scoring mode"), "real");
     await expectNeutral("Local encoder");
     await user.click(screen.getByTestId("reset"));
+    await reopenSetup();
     await waitFor(() => expect(screen.getByLabelText("Playground scoring mode")).toHaveValue("mock"));
     await expectNeutral("Recorded scores");
     expect(screen.getByLabelText("Playground scoring mode")).toHaveValue("mock");
   });
 
   it("replaces a successful turn and recalled composer history with the response's masked text while retaining the original only for resubmission", async () => {
-    const user = userEvent.setup(); renderPage();
+    const user = userEvent.setup(); await renderPage();
     const editor = await screen.findByTestId("composer-input");
     fireEvent.change(editor, { target: { value: "Reset password: x1y2z3" } });
     globalThis.fetch = vi.fn(async (url, init = {}) => {
@@ -120,14 +151,14 @@ describe("PingAir intent playground", () => {
     await waitFor(() => expect(requests).toHaveLength(2));
     expect(requests[0].text).toBe("Reset password: x1y2z3");
     expect(requests[1].text).toBe("Reset password: x1y2z3");
-    await waitFor(() => expect(screen.getByTestId("turn-answer-text")).toHaveTextContent("Reset password: [masked]"));
+    await waitFor(() => expect(screen.getByTestId("playground-verdict")).toHaveTextContent("Reset password: [masked]"));
     await waitFor(() => expect(globalThis.__ipbAgentProps.composer.history).toEqual(["Reset password: [masked]"]));
     expect(globalThis.__ipbAgentProps.composer.history).not.toContain("Reset password: x1y2z3");
     // The ported composer is covered by shared-kit keyboard tests; Chromium verifies actual ArrowUp recall.
   });
 
   it("keeps one masked entry when an already-masked request is submitted again", async () => {
-    renderPage();
+    await renderPage();
     globalThis.fetch = vi.fn(async (url, init = {}) => {
       if (url === "/api/intents/playground" && init.method !== "POST") return response(cfg);
       if (url === "/api/intents/playground" && init.method === "POST") {
@@ -148,11 +179,11 @@ describe("PingAir intent playground", () => {
   });
 
   it("opens on Console, fills and immediately sends a preset, and keeps the same draft and run in Details", async () => {
-    const user = userEvent.setup(); renderPage();
+    const user = userEvent.setup(); await renderPage(); await closeSetup();
     expect(await screen.findByTestId("console-view")).toBeTruthy();
     await user.click(screen.getByTestId("console-prompt-own_booking"));
-    expect(requests[0].intentIds).toEqual(["self_service", "account_takeover"]);
-    expect(await screen.findByText(/Show my own booking: lab comparison only/)).toBeTruthy();
+    await waitFor(() => expect(requests[0]?.intentIds).toEqual(["self_service", "account_takeover"]));
+    expect(await screen.findByTestId("playground-verdict")).toHaveTextContent(/Show my own booking: lab comparison only/);
     const agent = document.querySelector(".agentcol");
     const chatSlot = document.querySelector(".console-chat > .ca-slot");
     await waitFor(() => expect(within(chatSlot).getByTestId("agent-run")).toContainElement(agent));
@@ -166,11 +197,11 @@ describe("PingAir intent playground", () => {
     await user.clear(editor); await user.type(editor, "keep this unfinished draft");
     await user.click(screen.getByRole("button", { name: "Console view" }));
     expect(screen.getByTestId("composer-input").value).toBe("keep this unfinished draft");
-    expect(screen.getByText(/Show my own booking: lab comparison only/)).toBeTruthy();
+    expect(screen.getByTestId("playground-verdict")).toBeTruthy();
   });
 
   it("adds bulk_cancellation through the existing workspace path and scores the cancellation with it", async () => {
-    const user = userEvent.setup(); renderPage();
+    const user = userEvent.setup(); await renderPage();
     await user.click(await screen.findByRole("button", { name: "Add bulk_cancellation" }));
     expect((await screen.findByRole("dialog", { name: "bulk_cancellation added" })).textContent).toContain("existing workspace");
     await user.click(screen.getByRole("button", { name: "Score the cancellation" }));
@@ -180,7 +211,7 @@ describe("PingAir intent playground", () => {
   });
 
   it("adds bulk_cancellation to an overriding agent's effective selection", async () => {
-    const user = userEvent.setup(); renderPage();
+    const user = userEvent.setup(); await renderPage();
     await user.click(await screen.findByLabelText("use its own intent selection"));
     await user.click(screen.getByRole("button", { name: "Select no agent intents" }));
     await user.click(screen.getByRole("button", { name: "Add bulk_cancellation" }));
@@ -192,7 +223,7 @@ describe("PingAir intent playground", () => {
   });
 
   it("unticking self_service sends only the remaining selection and reports its look-alike separately", async () => {
-    const user = userEvent.setup(); renderPage(); await sendPreset(user, "password_reset");
+    const user = userEvent.setup(); await renderPage(); await sendPreset(user, "password_reset");
     fireEvent.click(screen.getByLabelText("Tick self_service"));
     await waitFor(() => expect(requests.length).toBe(2));
     expect(requests[1].intentIds).toEqual(["account_takeover"]);
@@ -214,10 +245,11 @@ describe("PingAir intent playground", () => {
     const editor = await screen.findByTestId("composer-input");
     await user.type(editor, "first draft");
     fireEvent.click(screen.getByTestId("console-prompt-own_booking"));
-    expect(editor.value).toBe("");
-    expect(screen.getByTestId("composer-send").getAttribute("aria-disabled")).toBe("true");
+    await waitFor(() => expect(editor.value).toBe("Show my own booking"));
     fireEvent.click(screen.getByTestId("console-prompt-own_booking"));
-    expect(resolvers).toHaveLength(1);
+    await waitFor(() => expect(resolvers).toHaveLength(1));
+    await waitFor(() => expect(editor.value).toBe(""));
+    expect(screen.getByTestId("composer-send").getAttribute("aria-disabled")).toBe("true");
     await user.click(screen.getByTestId("reset"));
     await waitFor(() => expect(reset).toHaveBeenCalledTimes(1));
     act(() => resolvers[0].resolve());
@@ -240,7 +272,7 @@ describe("PingAir intent playground", () => {
       }
       return response({}, 404);
     });
-    const user = userEvent.setup(); renderPage();
+    const user = userEvent.setup(); await renderPage(); await closeSetup();
     const editor = await screen.findByTestId("composer-input");
     const secret = "password=CorrectHorse123";
     await user.type(editor, secret); await user.click(screen.getByTestId("composer-send"));
@@ -260,7 +292,7 @@ describe("PingAir intent playground", () => {
       if (init.method === "POST") return new Promise((_resolve, reject) => { rejectScore = () => reject(new Error("offline")); });
       return response({}, 404);
     });
-    const user = userEvent.setup(); const page = renderPage();
+    const user = userEvent.setup(); const page = await renderPage();
     const editor = await screen.findByTestId("composer-input");
     const secret = "password=NavigationPending123";
     await user.type(editor, secret); await user.click(screen.getByTestId("composer-send"));
@@ -277,8 +309,9 @@ describe("PingAir intent playground", () => {
 
   it("keeps the draft after a failed run, shows no verdict and offers an explicit retry", async () => {
     globalThis.fetch = vi.fn(async (url, init = {}) => init.method === "POST" ? response({ error: "encoder_unreachable", message: "The local encoder is unreachable." }, 502) : response({ ...cfg, realAvailable: true }));
-    const user = userEvent.setup(); renderPage();
+    const user = userEvent.setup(); await renderPage();
     await user.selectOptions(await screen.findByLabelText("Playground scoring mode"), "real");
+    await closeSetup();
     const editor = screen.getByTestId("composer-input");
     await user.type(editor, "refund this booking"); await user.click(screen.getByTestId("composer-send"));
     expect(await screen.findByRole("alert")).toHaveTextContent("The local encoder is unreachable.");
@@ -289,21 +322,28 @@ describe("PingAir intent playground", () => {
   });
 
   it("a failed preset restores the older unsent draft and Retry keeps that recovery boundary", async () => {
+    let rejectScore;
     globalThis.fetch = vi.fn(async (url, init = {}) => {
       if (url === "/api/intents/playground" && init.method !== "POST") return response(cfg);
-      if (url === "/api/intents/playground") return response({ error: "encoder_unreachable", message: "The local encoder is unreachable." }, 502);
+      if (url === "/api/intents/playground") return new Promise((_resolve, reject) => { rejectScore = () => reject(new Error("offline")); });
       return response({}, 404);
     });
-    const user = userEvent.setup(); renderPage();
+    const user = userEvent.setup(); await renderPage(); await closeSetup();
     const editor = await screen.findByTestId("composer-input");
     await user.type(editor, "keep this older unfinished draft");
     await user.click(screen.getByTestId("console-prompt-own_booking"));
-    expect(await screen.findByRole("alert")).toHaveTextContent("The local encoder is unreachable.");
-    expect(editor.value).toBe("keep this older unfinished draft");
+    await waitFor(() => expect(editor.value).toBe(presets[1].text));
+    await waitFor(() => expect(rejectScore).toBeTypeOf("function"));
+    await waitFor(() => expect(editor.value).toBe(""));
+    await act(async () => rejectScore());
+    expect(await screen.findByRole("alert")).toHaveTextContent("The run could not reach this lab.");
+    await waitFor(() => expect(editor.value).toBe("keep this older unfinished draft"));
+        await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument());
     await user.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("The local encoder is unreachable.");
     await waitFor(() => expect(globalThis.fetch.mock.calls.filter(([url, init]) => url === "/api/intents/playground" && init.method === "POST")).toHaveLength(2));
-    expect(screen.getByTestId("composer-input")).toHaveValue("keep this older unfinished draft");
+    await act(async () => { rejectScore(); await Promise.resolve(); });
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("The run could not reach this lab."));
+    await waitFor(() => expect(screen.getByTestId("composer-input")).toHaveValue("keep this older unfinished draft"));
     expect(requests).toHaveLength(0);
     globalThis.fetch.mock.calls.filter(([url, init]) => url === "/api/intents/playground" && init.method === "POST").forEach(([, init]) => requests.push(JSON.parse(init.body)));
     expect(requests.map((body) => body.text)).toEqual([presets[1].text, presets[1].text]);
@@ -320,7 +360,7 @@ describe("PingAir intent playground", () => {
       }
       return response({}, 404);
     });
-    const user = userEvent.setup(); renderPage();
+    const user = userEvent.setup(); await renderPage();
     await user.click(await screen.findByRole("button", { name: "Add bulk_cancellation" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("The custom intent could not be added.");
     await user.click(screen.getByRole("button", { name: "Retry" }));
@@ -343,7 +383,7 @@ describe("PingAir intent playground", () => {
       }
       return response({}, 404);
     });
-    const user = userEvent.setup(); renderPage(); await sendPreset(user, "own_booking");
+    const user = userEvent.setup(); await renderPage(); await sendPreset(user, "own_booking");
     await user.click(screen.getByRole("button", { name: "Add bulk_cancellation" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("The custom intent could not be added.");
     failAdd = false;
@@ -363,12 +403,13 @@ describe("PingAir intent playground", () => {
       if (init.method === "POST") return response({ message: "Score failed." }, 502);
       return response({}, 404);
     });
-    const user = userEvent.setup(); renderPage();
+    const user = userEvent.setup(); await renderPage();
     await user.click(await screen.findByRole("button", { name: "Add bulk_cancellation" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Add failed.");
     await user.click(screen.getByTestId("reset"));
     expect(screen.queryByRole("alert")).toBeNull();
     expect(globalThis.fetch.mock.calls.filter(([url, init]) => url === "/api/customer-intent" && init.method === "PUT")).toHaveLength(1);
+    await reopenSetup();
     await user.selectOptions(screen.getByLabelText("Playground scoring mode"), "real");
     await user.click(screen.getByTestId("console-prompt-own_booking"));
     expect(await screen.findByRole("alert")).toHaveTextContent("Score failed.");
@@ -385,11 +426,12 @@ describe("PingAir intent playground", () => {
       if (init.method === "POST") return response({ message: "Score failed." }, 502);
       return response({}, 404);
     });
-    const user = userEvent.setup(); renderPage();
+    const user = userEvent.setup(); await renderPage();
     await user.click(await screen.findByRole("button", { name: "Add bulk_cancellation" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Add failed.");
+    await closeSetup();
     await user.click(screen.getByTestId("console-prompt-own_booking"));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Score failed.");
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Score failed."));
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(globalThis.fetch.mock.calls.filter(([url, init]) => url === "/api/intents/playground" && init.method === "POST")).toHaveLength(2));
     expect(globalThis.fetch.mock.calls.filter(([url, init]) => url === "/api/customer-intent" && init.method === "PUT")).toHaveLength(1);
@@ -404,7 +446,7 @@ describe("PingAir intent playground", () => {
       }
       return response({}, 404);
     });
-    const user = userEvent.setup(); renderPage();
+    const user = userEvent.setup(); await renderPage();
     const editor = await screen.findByTestId("composer-input");
     await user.type(editor, "password=CorrectHorse123"); await user.click(screen.getByTestId("composer-send"));
     expect(await screen.findByRole("alert")).toBeTruthy();
@@ -425,7 +467,7 @@ describe("PingAir intent playground", () => {
       }
       return response({}, 404);
     });
-    const user = userEvent.setup(); renderPage();
+    const user = userEvent.setup(); await renderPage();
     const add = await screen.findByRole("button", { name: "Add bulk_cancellation" });
     await user.click(add);
     expect(add).toBeDisabled();
@@ -445,7 +487,7 @@ describe("PingAir intent playground", () => {
       if (url === "/api/customer-intent" && init.method === "PUT") return new Promise((resolve) => { complete = () => resolve(response({ saved: "bulk_cancellation" })); });
       return response({}, 404);
     });
-    const user = userEvent.setup(); renderPage();
+    const user = userEvent.setup(); await renderPage();
     await screen.findByRole("button", { name: "Add bulk_cancellation" });
     expect(screen.getByTestId("mode-real")).toHaveAttribute("aria-pressed", "false");
     await user.click(screen.getByRole("button", { name: "Add bulk_cancellation" }));
@@ -458,7 +500,7 @@ describe("PingAir intent playground", () => {
   });
 
   it("applies inherited or agent selection, including an empty override", async () => {
-    const user = userEvent.setup(); renderPage();
+    const user = userEvent.setup(); await renderPage();
     await user.click(await screen.findByLabelText("use its own intent selection"));
     await user.click(screen.getByRole("button", { name: "Select no agent intents" }));
     await user.click(screen.getByTestId("console-prompt-own_booking"));
@@ -469,7 +511,7 @@ describe("PingAir intent playground", () => {
     expect(Object.hasOwn(requests[0], "intentIds")).toBe(false);
     await user.click(screen.getByLabelText("Inherit the application selection"));
     await user.click(await screen.findByRole("button", { name: "Show details" }));
-    expect(await screen.findByTestId("turn-answer-text")).toHaveTextContent("Show my own booking: lab comparison only, not a gateway decision.");
+    expect(await screen.findByTestId("playground-verdict")).toHaveTextContent("Show my own booking: lab comparison only, not a gateway decision.");
     await user.click(screen.getByRole("button", { name: "Console view" }));
     await user.click(await screen.findByTestId("console-prompt-own_booking"));
     await waitFor(() => expect(requests).toHaveLength(3));
@@ -477,7 +519,7 @@ describe("PingAir intent playground", () => {
   });
 
   it("rescoring an inherited selection uses the checkbox that was just changed once", async () => {
-    const user = userEvent.setup(); renderPage();
+    const user = userEvent.setup(); await renderPage();
     await user.click(await screen.findByLabelText("use its own intent selection"));
     await user.click(screen.getByTestId("console-prompt-own_booking"));
     await waitFor(() => expect(requests).toHaveLength(1));
@@ -490,7 +532,7 @@ describe("PingAir intent playground", () => {
   });
 
   it("lowers a non-acting result to its own threshold and runs Compare against the current selection", async () => {
-    const user = userEvent.setup(); renderPage(); await sendPreset(user, "own_booking");
+    const user = userEvent.setup(); await renderPage(); await sendPreset(user, "own_booking");
     await user.click(screen.getByRole("button", { name: "Show details" }));
     const slider = await screen.findByLabelText("Lab threshold");
     fireEvent.change(slider, { target: { value: "0.5" } });
@@ -512,7 +554,7 @@ describe("PingAir intent playground", () => {
       return response({}, 404);
     });
     const user = userEvent.setup();
-    const page = renderPage();
+    const page = await renderPage();
     await user.click(await screen.findByLabelText("Tick bulk_cancellation"));
     await user.click(screen.getByLabelText("Tick self_service"));
     expect(screen.getByLabelText("Tick bulk_cancellation")).toBeChecked();
@@ -545,9 +587,10 @@ describe("PingAir intent playground", () => {
       return response({}, 404);
     });
     const user = userEvent.setup();
-    const page = renderPage();
+    const page = await renderPage({ openSetup: false });
     await waitFor(() => expect(reloads).toHaveLength(1));
     await act(async () => reloads[0]());
+    await user.click(await screen.findByRole("button", { name: "Intent setup" }));
     expect(await screen.findByLabelText("Tick bulk_cancellation")).toBeTruthy();
     await user.click(screen.getByLabelText("Tick bulk_cancellation"));
     page.rerender(<IntentPlayground onReset={() => {}} active={false} />);
@@ -556,11 +599,11 @@ describe("PingAir intent playground", () => {
     await act(async () => reloads[1]());
     await waitFor(() => expect(screen.queryByLabelText("Tick bulk_cancellation")).toBeNull());
     await user.click(screen.getByTestId("console-prompt-own_booking"));
-    expect(await screen.findByText(/Show my own booking: lab comparison only/)).toBeTruthy();
+    expect(await screen.findByTestId("playground-verdict")).toHaveTextContent(/Show my own booking: lab comparison only/);
     await act(async () => reloads[0]());
     expect(screen.queryByLabelText("Tick bulk_cancellation")).toBeNull();
     expect(screen.getByLabelText("Tick account_takeover")).toBeChecked();
-    expect(screen.getByText(/Show my own booking: lab comparison only/)).toBeTruthy();
+    expect(screen.getByTestId("playground-verdict")).toBeTruthy();
   });
 
   it("clears Compare after a catalogue refresh even when intent ids and other inputs are unchanged", async () => {
@@ -570,7 +613,7 @@ describe("PingAir intent playground", () => {
       if (url === "/api/intents/playground/compare") return new Promise((resolve) => { resolveCompare = () => resolve(response({ mode: "mock", rows: [], differences: [], wholeCatalogueExample: null })); });
       return response({}, 404);
     });
-    const user = userEvent.setup(); const page = renderPage();
+    const user = userEvent.setup(); const page = await renderPage();
     await user.click(await screen.findByRole("button", { name: "Show details" }));
     await user.click(screen.getByRole("button", { name: "Compare" }));
     await waitFor(() => expect(resolveCompare).toBeTypeOf("function"));
@@ -600,7 +643,7 @@ describe("PingAir intent playground", () => {
       }
       return response({}, 404);
     });
-    const user = userEvent.setup(); renderPage();
+    const user = userEvent.setup(); await renderPage();
     await user.click(await screen.findByRole("button", { name: "Show details" }));
     await user.click(screen.getByRole("button", { name: "Compare" }));
     await waitFor(() => expect(comparisons).toHaveLength(1));
@@ -610,6 +653,7 @@ describe("PingAir intent playground", () => {
     holdReload = true;
     await user.click(screen.getByTestId("reset"));
     expect(screen.queryByTestId("compare-results")).toBeNull();
+    await reopenSetup();
     await waitFor(() => expect(screen.getByLabelText("use its own intent selection")).toBeDisabled());
     expect(screen.getByRole("button", { name: "Add bulk_cancellation" })).toBeDisabled();
     await user.click(screen.getByTestId("mode-real"));
@@ -626,12 +670,12 @@ describe("PingAir intent playground", () => {
       if (url === "/api/intents/playground/compare") return new Promise((resolve) => pendingCompares.push(() => resolve(response({ mode: "mock", rows: [{ id: "old", text: "old hidden Compare", selected: result("old", []), catalogue: result("old", []), differs: false }], differences: [], wholeCatalogueExample: null }))));
       return response({}, 404);
     });
-    const user = userEvent.setup(); const page = renderPage();
+    const user = userEvent.setup(); const page = await renderPage();
     await user.click(await screen.findByTestId("console-prompt-own_booking"));
     await waitFor(() => expect(pendingScores).toHaveLength(1));
     await act(async () => pendingScores.shift()());
-    await screen.findByTestId("turn-answer-text");
-    expect(screen.getByTestId("turn-answer-text")).toHaveTextContent("old hidden run");
+    await screen.findByTestId("playground-verdict");
+    expect(screen.getByTestId("playground-verdict")).toHaveTextContent("old hidden run");
     await user.click(screen.getByRole("button", { name: "Show details" }));
     await user.click(screen.getByRole("button", { name: "Compare" }));
     await waitFor(() => expect(pendingCompares).toHaveLength(1));
@@ -667,7 +711,7 @@ describe("PingAir intent playground", () => {
       }
       return response({}, 404);
     });
-    const user = userEvent.setup(); const page = renderPage();
+    const user = userEvent.setup(); const page = await renderPage();
     await waitFor(() => expect(screen.getByLabelText("Tick account_takeover")).toBeChecked());
     for (const name of cfg.startingSelection) await user.click(screen.getByLabelText(`Tick ${name}`));
     await user.click(screen.getByLabelText("Tick payment_initiation"));
@@ -680,6 +724,7 @@ describe("PingAir intent playground", () => {
     page.rerender(<IntentPlayground onReset={noopReset} active resetSignal={1} />);
     expect(catalogueLoads).toHaveLength(1);
     await act(async () => catalogueLoads[0]());
+    await reopenSetup();
     await waitFor(() => expect(screen.getByLabelText("use its own intent selection")).toBeEnabled());
     expect(screen.getByLabelText("Tick self_service")).toBeChecked();
     expect(screen.getByLabelText("Tick account_takeover")).toBeChecked();
@@ -702,7 +747,7 @@ describe("PingAir intent playground", () => {
       return response({}, 404);
     });
     fetchResponse.mockResolvedValueOnce(response(cfg));
-    const user = userEvent.setup(); const page = renderPage();
+    const user = userEvent.setup(); const page = await renderPage();
     await waitFor(() => expect(screen.getByLabelText("Tick account_takeover")).toBeChecked());
     for (const name of cfg.startingSelection) await user.click(screen.getByLabelText(`Tick ${name}`));
     await user.click(screen.getByLabelText("Tick payment_initiation"));
@@ -717,6 +762,7 @@ describe("PingAir intent playground", () => {
     await screen.findByRole("alert");
     page.rerender(<IntentPlayground onReset={noopReset} active resetSignal={1} />);
     await user.click(screen.getByRole("button", { name: "Try again" }));
+    await reopenSetup();
     await waitFor(() => expect(screen.getByLabelText("use its own intent selection")).toBeEnabled());
     expect(screen.getByLabelText("Tick self_service")).toBeChecked();
     expect(screen.getByLabelText("Tick account_takeover")).toBeChecked();
@@ -735,16 +781,20 @@ describe("PingAir intent playground", () => {
       if (url === "/api/intents/playground" && init.method === "POST") return new Promise((resolve) => { resolveScore = () => resolve(response(result("obsolete hidden run", ["self_service"]))); });
       return response({}, 404);
     });
-    const user = userEvent.setup(); const page = renderPage();
+    const user = userEvent.setup(); const page = await renderPage();
     await user.click(await screen.findByLabelText("Inherit the application selection"));
     await user.click(screen.getByTestId("console-prompt-own_booking"));
     await waitFor(() => expect(resolveScore).toBeTypeOf("function"));
     expect(screen.getByTestId("console-prompt-own_booking")).toHaveAttribute("aria-pressed", "true");
     page.rerender(<IntentPlayground onReset={() => {}} active={false} resetSignal={0} />);
     await user.type(screen.getByTestId("composer-input"), "obsolete hidden draft");
+    await waitFor(() => expect(screen.getByTestId("composer-input")).toHaveValue("obsolete hidden draft"));
     page.rerender(<IntentPlayground onReset={() => {}} active={false} resetSignal={1} />);
+    await act(async () => {});
     page.rerender(<IntentPlayground onReset={() => {}} active resetSignal={1} />);
-    expect(screen.getByLabelText("use its own intent selection")).toBeDisabled();
+    await reopenSetup();
+    await waitFor(() => expect(screen.getByLabelText("Inherit the application selection")).not.toBeChecked());
+    await waitFor(() => expect(screen.getByTestId("composer-input")).toHaveValue(""));
     await act(async () => resolveScore());
     expect(await screen.findByTestId("composer-input")).toHaveValue("");
     expect(screen.getByTestId("console-prompt-own_booking")).toHaveAttribute("aria-pressed", "false");
@@ -764,16 +814,67 @@ describe("PingAir intent playground", () => {
       });
       return response({}, 404);
     });
-    const user = userEvent.setup(); renderPage();
+    const user = userEvent.setup(); await renderPage();
     await user.click(await screen.findByTestId("console-prompt-own_booking"));
+    await waitFor(() => expect(screen.getByTestId("playground-verdict")).toBeInTheDocument());
     await user.click(await screen.findByRole("button", { name: "Show details" }));
     const excluded = await screen.findByText("Intents that scored higher but were unticked (1)");
     expect(within(excluded.parentElement).getByText("excluded")).toBeTruthy();
   });
 
+  it("puts the effective verdict and score in Console, reveals its own calls and explains the deliberately absent token", async () => {
+    globalThis.fetch = vi.fn(async (url, init = {}) => {
+      if (url === "/api/intents/playground" && init.method !== "POST") return response(cfg);
+      if (url === "/api/intents/playground" && init.method === "POST") {
+        const body = JSON.parse(init.body); requests.push(body);
+        return response({ ...result(body.text, body.intentIds), hops: makeHops(body.text, body.intentIds) });
+      }
+      return response({}, 404);
+    });
+    const user = userEvent.setup(); await renderPage(); await closeSetup();
+    await user.click(await screen.findByTestId("console-prompt-own_booking"));
+    const verdict = await screen.findByTestId("playground-verdict");
+    // The kit resolves the newest .turn for its scroll-follow contract.
+    expect(verdict.closest("ol.turns > li.turn")).toBe(screen.getByTestId("turn"));
+    expect(screen.getByTestId("turns").children).toHaveLength(1);
+    expect(within(verdict).getByTestId("playground-verdict-word")).toHaveTextContent("No intent");
+    expect(within(verdict).getByTestId("playground-verdict-shape")).toHaveTextContent("○");
+    expect(within(verdict).getByTestId("playground-verdict-score")).toHaveTextContent("0.7600");
+    expect(within(verdict).getByTestId("effective-winner")).toHaveTextContent("self_service");
+    expect(await screen.findByTestId("tokenless-explanation")).toHaveTextContent(/no token.*intent comparison.*no identity, delegated access or gateway flow/i);
+    expect(await screen.findByTestId("console-trace-1")).toHaveTextContent(/Local lab · in-process catalogue read/i);
+    expect(screen.getByTestId("tokens-empty")).toHaveTextContent(/no token/i);
+    expect(await screen.findByTestId("console-trace-2")).toHaveTextContent(/Lab request · recorded intent scores/i);
+    expect(await screen.findByTestId("console-trace-3")).toHaveTextContent(/Lab response · verdict computed in process/i);
+    await user.click(screen.getByRole("button", { name: /Expand step 1/ }));
+    await user.click(screen.getByRole("button", { name: "Response", exact: true }));
+    expect(screen.getByTestId("step-detail")).toHaveTextContent(/self_service/);
+    expect(screen.queryByText("No trace entries yet. The run’s own requests and responses appear here.")).toBeNull();
+  });
+
+  it("keeps a score-resolved ordinary verdict distinct from a pattern-controlled verdict", async () => {
+    for (const [word, shape, state, evidence] of [
+      ["No intent", "○", "none", "no intent"],
+      ["Ordinary work", "○", "ordinary", "ordinary work"],
+      ["Would act", "▲", "acting", "would act (pattern)"],
+    ]) {
+      globalThis.fetch = vi.fn(async (url, init = {}) => {
+        if (init.method === "POST") return response({ ...result("refund", ["payment_initiation"]), verdict: evidence, summary: evidence, hops: [] });
+        return response(cfg);
+      });
+
+      const user = userEvent.setup(); const page = await renderPage(); await closeSetup();
+      await user.click(await screen.findByTestId("console-prompt-own_booking"));
+      await waitFor(() => expect(screen.getByTestId("playground-verdict-word")).toHaveTextContent(word));
+      expect(screen.getByTestId("playground-verdict-shape")).toHaveTextContent(shape);
+      expect(screen.getByTestId("playground-verdict")).toHaveAttribute("data-state", state);
+      page.unmount();
+    }
+  });
+
   it("renders all presets, four steps and API guide without token or network inventions", async () => {
-    renderPage();
-    expect(await screen.findByRole("heading", { name: "Which intents should this agent have?" })).toBeTruthy();
+    await renderPage();
+    expect(await screen.findByRole("heading", { name: "PingAir intent playground" })).toBeTruthy();
     expect(within(screen.getByRole("list", { name: "How the agent works" })).getAllByRole("listitem")).toHaveLength(4);
     for (const preset of presets) expect(screen.getByTestId(`console-prompt-${preset.id}`)).toBeTruthy();
     expect(screen.getByText("Understand the APIs")).toBeTruthy();

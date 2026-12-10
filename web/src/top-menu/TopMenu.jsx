@@ -26,7 +26,7 @@ import { installPageScroll } from "./pageScroll.js";
  *   demoStory    { value: 'demo'|'story', onChange(v), disabledReason? }; wire with shared/story's useStoryView(prefix)
  *   present      { active, onToggle }
  *   talkTrack    { active, onToggle }
- *   onReset      fn
+ *   onReset      fn; return exactly false to cancel the shared Start over event (a cancelled confirmation); undefined preserves it
  *   extra        { node, sheet } (or a bare node, drawn in the row only)
  *   help         { href?, onClick?, label?, title? }; with href the item opens it in a new tab, else it calls onClick (default #readme)
  *   version      string, e.g. "v1.4.2"; the Help menu's "What's new in v1.4.2"
@@ -185,6 +185,11 @@ export default function TopMenu({
   const menuBtn = useRef(null);
   const sheetRef = useRef(null);
   const sheetId = `top-menu-sheet-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  // Desktop and phone both run the lab Reset and the agent's Start-over bridge exactly once.
+  const reset = () => {
+    if (onReset?.() === false) return;
+    try { window.dispatchEvent(new CustomEvent("lab:top-menu-reset")); } catch { /* a headless test DOM may not dispatch */ }
+  };
   const onVersionClick = onVersion || (() => setNotesOpen(true));
   const helpKeys = useMenu(helpOpen, setHelpOpen, helpBtn, helpMenu);
   const whoKeys = useMenu(whoOpen, setWhoOpen, whoBtn, whoMenu);
@@ -278,6 +283,8 @@ export default function TopMenu({
   }, [fit]);
 
   const closeSheet = (fn) => () => { setSheetOpen(false); fn?.(); };
+  // Criterion 25: Top Menu Reset also starts over the agent chat. A lab's exact false is its cancelled
+  // confirmation, not a second reset: preserve the conversation and any pending approval on both surfaces.
   const helpAction = help && (help.onClick || (() => { window.location.hash = "#readme"; }));
   const hasHelpMenu = Boolean(help || version || (postman?.repo && postman?.slug));
   const verticalOpts = (vertical?.options || []).map((o) => (typeof o === "object" ? o : { id: o, label: o }));
@@ -352,8 +359,7 @@ export default function TopMenu({
           </button>
         )}
         {onReset && (
-          <button type="button" className="tbtn tbtn--squeeze hide-sm" data-testid="reset" data-cat="T5" onClick={() => { onReset(); // Criterion 25: a Top Menu Reset also starts over in the agent chat when one is wired; the kit hears this event and runs its full Start over (held deny, generation bump, UI + server conversation clears).
-            try { window.dispatchEvent(new CustomEvent("lab:top-menu-reset")); } catch { /* a headless test DOM may not dispatch */ } }} aria-label="Reset the lab" title="Reset the lab"><Icon d={ICONS.reset} /><span className="tbtn__label">Reset</span></button>
+          <button type="button" className="tbtn tbtn--squeeze hide-sm" data-testid="reset" data-cat="T5" onClick={reset} aria-label="Reset the lab" title="Reset the lab"><Icon d={ICONS.reset} /><span className="tbtn__label">Reset</span></button>
         )}
         {extraNode && <span className="top-menu__extra tbtn--lp hide-sm" data-cat="T6">{extraNode}</span>}
         {hasHelpMenu && (
@@ -470,7 +476,7 @@ export default function TopMenu({
           <div className="sheet__tools">
             {present && <button type="button" className="tbtn" aria-pressed={present.active} data-testid="sheet-present" onClick={closeSheet(present.onToggle)}>{present.active ? "Exit present" : "Present"}</button>}
             {talkTrack && <button type="button" className="tbtn" aria-pressed={talkTrack.active} data-testid="sheet-talk-track" onClick={closeSheet(talkTrack.onToggle)}>Talk track</button>}
-            {onReset && <button type="button" className="tbtn" data-testid="sheet-reset" onClick={closeSheet(onReset)}>Reset</button>}
+            {onReset && <button type="button" className="tbtn" data-testid="sheet-reset" onClick={closeSheet(reset)}>Reset</button>}
             {extraSheet}
             {help && (help.href
               ? <a className="tbtn" href={help.href} target="_blank" rel="noreferrer" data-testid="sheet-help-link" onClick={closeSheet(help.onClick)}>{help.label || "Help for this lab"}</a>
