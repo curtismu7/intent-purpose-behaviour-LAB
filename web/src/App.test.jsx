@@ -43,7 +43,9 @@ const mount = async () => {
 const tab = async (name) => {
   const playground = screen.queryByRole("button", { name: "Secondary pages" });
   if (playground) await userEvent.click(playground);
-  await userEvent.click(within(screen.getByRole("navigation", { name: "Lab sections" })).getByRole("link", { name }));
+  else if (document.querySelector(".intent-playground")?.dataset.active === "true") await userEvent.click(await screen.findByRole("button", { name: "Secondary pages" }, {}, T));
+  const nav = await screen.findByRole("navigation", { name: "Lab sections" }, {}, T);
+  await userEvent.click(within(nav).getByRole("link", { name }));
 };
 const setMode = (value) => userEvent.click(within(screen.getByTestId("mode-seg")).getByRole("button", { name: value === "real" ? "Real" : "Mock" }));
 const vertical = async (value) => {
@@ -65,12 +67,13 @@ describe("shell", () => {
     await userEvent.click(screen.getByTestId("mode-modal-ok"));
     expect(screen.queryByTestId("mode-modal")).toBeNull();
     expect(screen.queryByTestId("banner")).toBeNull();
-    expect(screen.getByTestId("mode")).toHaveTextContent("Mock");
+    expect(screen.getByTestId("mode-seg")).toHaveTextContent("Mock");
     // Standard shell: the dark shell bar first, then <main> with no simulation banner.
     const bar = document.querySelector("header.shell-bar");
     expect(bar).not.toBeNull();
-    expect(bar.querySelector(".shell-brand h1")).toHaveTextContent("Intent Purpose Behaviour LAB");
-    expect(within(bar).getByTestId("mode")).toBeInTheDocument();
+    expect(bar.querySelector(".shell-brand__name")).toHaveTextContent("Intent Purpose Behaviour LAB");
+    expect(screen.getByRole("heading", { level: 1, name: "Intent Purpose Behaviour LAB" })).toBeInTheDocument();
+    expect(within(bar).getByTestId("mode-seg")).toBeInTheDocument();
     expect(within(bar).getByTestId("top-menu")).toHaveClass("shell-right");
     expect(document.querySelector("main > .banner")).toBeNull();
     expect(bar.compareDocumentPosition(document.querySelector("main")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -78,12 +81,12 @@ describe("shell", () => {
       await tab(t.label);
       if (t.id === "playground") {
         expect(screen.queryByRole("navigation", { name: "Lab sections" })).toBeNull();
-        expect(screen.getByTestId("console-view")).not.toBeNull();
+        expect(await screen.findByTestId("console-view", {}, T)).not.toBeNull();
         expect(screen.getByTestId("shell-bar")).toBeInTheDocument();
         expect(screen.getByRole("button", { name: "Secondary pages" })).toBeInTheDocument();
       } else {
         expect(within(screen.getByRole("navigation", { name: "Lab sections" })).getByRole("link", { name: t.label })).toHaveAttribute("aria-current", "page");
-        expect(document.querySelectorAll('.shell-nav [aria-current="page"]')).toHaveLength(1);
+        expect(document.querySelectorAll('.shell-bar__nav [aria-current="page"]')).toHaveLength(1);
       }
       expect(screen.queryByTestId("banner")).toBeNull();
       expect(screen.queryByTestId("mode-modal")).toBeNull();
@@ -103,7 +106,7 @@ describe("shell", () => {
     expect(screen.getByTestId("mode-modal")).toHaveAttribute("data-mode", "mock");
     await userEvent.click(screen.getByTestId("mode-modal-ok"));
     await setMode("real");
-    await waitFor(() => expect(screen.getByTestId("mode")).toHaveTextContent("Live"), T);
+    await waitFor(() => expect(screen.getByTestId("mode-real")).toHaveAttribute("aria-pressed", "true"), T);
     // MOCK was dismissed; Live shows the REAL modal, whose line says the engine is still simulated and the claims UNVERIFIED.
     await waitFor(() => expect(screen.getByTestId("mode-modal")).toHaveAttribute("data-mode", "real"), T);
     expect(screen.getByTestId("mode-modal")).toHaveTextContent(/REAL/);
@@ -115,11 +118,35 @@ describe("shell", () => {
     await userEvent.click(screen.getByTestId("mode-modal-ok"));
     // Back to Mock: it was dismissed this session, so it stays closed.
     await setMode("mock");
-    await waitFor(() => expect(screen.getByTestId("mode")).toHaveTextContent("Mock"), T);
+    await waitFor(() => expect(screen.getByTestId("mode-seg")).toHaveTextContent("Mock"), T);
     expect(screen.queryByTestId("mode-modal")).toBeNull();
-    expect(screen.getByTestId("mode")).toHaveTextContent("Mock");
+    expect(screen.getByTestId("mode-seg")).toHaveTextContent("Mock");
     expect(screen.getByTestId("mode-mock")).toHaveAttribute("aria-pressed", "true");
     expect(window.localStorage.getItem("ipb.mode")).toBe("mock");
+  }, 60000);
+});
+
+describe("playground theme", () => {
+  it("keeps the standard theme control, switches Light and Dark, persists both, and owns only the kit header", async () => {
+    window.history.replaceState(null, "", "/#playground");
+    render(<App />);
+    await screen.findByTestId("console-view", {}, T);
+    const view = await screen.findByTestId("view-menu", {}, T);
+    const shell = screen.getByTestId("shell-bar");
+    expect(within(shell).getByTestId("top-menu")).toBeInTheDocument();
+    expect(document.querySelectorAll("header.shell-bar")).toHaveLength(1);
+    await userEvent.click(view);
+    expect(view).toHaveAttribute("aria-expanded", "true");
+    expect(await screen.findByTestId("view-pop")).toBeInTheDocument();
+    expect(within(screen.getByTestId("view-pop")).getByRole("button", { name: "Dark" })).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId("view-theme-dark"));
+    await waitFor(() => expect(document.documentElement).toHaveAttribute("data-theme", "dark"));
+    expect(screen.getByTestId("view-theme-dark")).toHaveAttribute("aria-pressed", "true");
+    expect(window.localStorage.getItem("ipb.theme")).toBe("dark");
+    await userEvent.click(screen.getByTestId("view-theme-light"));
+    await waitFor(() => expect(document.documentElement).toHaveAttribute("data-theme", "light"));
+    expect(screen.getByTestId("view-theme-light")).toHaveAttribute("aria-pressed", "true");
+    expect(window.localStorage.getItem("ipb.theme")).toBe("light");
   }, 60000);
 });
 
@@ -154,7 +181,7 @@ describe("mode modal on load", () => {
     globalThis.fetch = (u, init) => (typeof u === "string" && u.startsWith("/api/info") ? held.then(() => passthrough(u, init)) : passthrough(u, init));
     try {
       render(<App />);
-      await screen.findByTestId("mode");
+      await screen.findByTestId("mode-seg");
       expect(screen.queryByTestId("mode-modal")).toBeNull();
       release();
       await waitFor(() => expect(screen.getByTestId("mode-modal")).toHaveAttribute("data-mode", "real"), T);
@@ -411,10 +438,53 @@ describe("reset and talk track", () => {
     await mount();
     await userEvent.click(screen.getByLabelText(/A key with no declared purpose is refused/));
     expect(screen.getByLabelText(/A key with no declared purpose is refused/)).not.toBeChecked();
-    await userEvent.click(screen.getByTestId("reset"));
+    await tab("Intent playground");
+    await userEvent.click(await screen.findByTestId("reset", {}, T));
     await tab("Three signals");
     await waitFor(() => expect(screen.getByLabelText(/A key with no declared purpose is refused/)).toBeChecked(), T);
   }, 60000);
+
+  it("ordinary navigation preserves a playground draft, selection and result", { timeout: 60000 }, async () => {
+    await mount();
+    await userEvent.click(screen.getByRole("link", { name: "Intent playground" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Intent setup" }));
+    const selection = await screen.findByLabelText("Tick self_service", {}, T);
+    expect(selection).toBeChecked();
+    await userEvent.click(selection);
+    await userEvent.click(document.querySelector(".fd-footer .fd-close-btn"));
+    await userEvent.click(screen.getByTestId("console-prompt-own_booking"));
+    await screen.findByTestId("playground-verdict", {}, T);
+    const editor = screen.getByTestId("composer-input");
+    await userEvent.type(editor, "unfinished text which stays across navigation");
+    await tab("Three signals");
+    expect(document.querySelector(".intent-playground")).toHaveAttribute("data-active", "false");
+    await userEvent.click(screen.getByRole("link", { name: "Intent playground" }));
+    await screen.findByTestId("playground-verdict", {}, T);
+    expect(await screen.findAllByTestId("playground-verdict")).toHaveLength(1);
+    expect(screen.getByTestId("composer-input")).toHaveValue("unfinished text which stays across navigation");
+    await userEvent.click(screen.getByRole("button", { name: "Intent setup" }));
+    expect(await screen.findByLabelText("Tick self_service")).not.toBeChecked();
+  });
+
+  it("a pending playground answer resolves during ordinary navigation without Reset invalidation", { timeout: 60000 }, async () => {
+    let resolveScore;
+    const passthrough = globalThis.fetch;
+    globalThis.fetch = (u, init) => String(u).endsWith("/api/intents/playground") && init?.method?.toUpperCase() === "POST"
+      ? new Promise((resolve) => { resolveScore = () => passthrough(u, init).then(resolve); })
+      : passthrough(u, init);
+    try {
+      await mount();
+      await userEvent.click(screen.getByRole("link", { name: "Intent playground" }));
+      await userEvent.click(await screen.findByTestId("console-prompt-own_booking"));
+      await waitFor(() => expect(resolveScore).toBeTypeOf("function"));
+      await userEvent.type(screen.getByTestId("composer-input"), "pending draft retained");
+      await tab("Three signals");
+      await userEvent.click(screen.getByRole("link", { name: "Intent playground" }));
+      await act(async () => resolveScore());
+      expect(await screen.findByTestId("playground-verdict", {}, T)).toHaveTextContent(/no intent/i);
+      expect(screen.getByTestId("composer-input")).toHaveValue("pending draft retained");
+    } finally { globalThis.fetch = passthrough; }
+  });
 
   it("Reset on a secondary page fully resets and invalidates the hidden pending playground", { timeout: 60000 }, async () => {
     let resolveScore;
@@ -425,6 +495,7 @@ describe("reset and talk track", () => {
     try {
       await mount();
       await userEvent.click(screen.getByRole("link", { name: "Intent playground" }));
+      await userEvent.click(await screen.findByRole("button", { name: "Intent setup" }));
       await userEvent.click(await screen.findByLabelText("use its own intent selection"));
       await userEvent.click(screen.getByTestId("console-prompt-own_booking"));
       await waitFor(() => expect(resolveScore).toBeTypeOf("function"));
@@ -432,6 +503,7 @@ describe("reset and talk track", () => {
       await tab("Three signals");
       await userEvent.click(screen.getByTestId("reset"));
       await waitFor(() => expect(document.querySelector(".intent-playground")).toHaveAttribute("data-active", "true"));
+      await userEvent.click(await screen.findByRole("button", { name: "Intent setup" }));
       await act(async () => resolveScore());
       expect(await screen.findByTestId("composer-input")).toHaveValue("");
       expect(screen.getByLabelText("use its own intent selection")).not.toBeChecked();
@@ -457,6 +529,7 @@ describe("reset and talk track", () => {
     try {
       await mount();
       await userEvent.click(screen.getByRole("link", { name: "Intent playground" }));
+      await userEvent.click(await screen.findByRole("button", { name: "Intent setup" }));
       await screen.findByLabelText("Tick payment_initiation", {}, T);
       fireEvent.change(screen.getByLabelText("Lab threshold"), { target: { value: "0.83" } });
       await tab("Three signals");
@@ -471,6 +544,7 @@ describe("reset and talk track", () => {
       await act(async () => resetReplies[0].resolve());
       await waitFor(() => expect(catalogueGets).toHaveLength(initialGets + 2), T);
       await act(async () => catalogueGets.at(-1));
+      await userEvent.click(await screen.findByRole("button", { name: "Intent setup" }));
       await waitFor(() => expect(screen.getByLabelText("use its own intent selection")).toBeEnabled(), T);
       expect(screen.queryByRole("alert")).toBeNull();
       for (const id of STARTING_SELECTION) expect(screen.getByLabelText(`Tick ${id}`)).toBeChecked();
@@ -503,7 +577,7 @@ describe("What Privilege did (shared gateway-trace panel)", () => {
   it("Live is the local engine, so the panel still says simulated (never 'Real gateway'), and the real AI Guard panel is absent until that call is run", async () => {
     await mount();
     await setMode("real");
-    await waitFor(() => expect(screen.getByTestId("mode")).toHaveTextContent("Live"), T);
+    await waitFor(() => expect(screen.getByTestId("mode-real")).toHaveAttribute("aria-pressed", "true"), T);
     await waitFor(() => expect(screen.getByTestId("gateway-trace-basis")).toHaveTextContent(/Simulated/), T);
     expect(screen.getAllByTestId("gateway-trace")).toHaveLength(1);
     expect(screen.queryByText(/Real gateway/)).toBeNull();

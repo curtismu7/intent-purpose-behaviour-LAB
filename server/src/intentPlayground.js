@@ -111,12 +111,12 @@ export function scorePlayground({ text, intentIds, applicationIntentIds, agentIn
   return projectPlayground(input, customIntents, scoringFor(input.text, effectiveIntents(customIntents)), allCatalogue);
 }
 
-export async function runPlayground({ body, customIntents = [], encoder, env = process.env, allCatalogue = false, realtime = false } = {}) {
+export async function runPlayground({ body, customIntents = [], encoder, env = process.env, allCatalogue = false, realtime = false, injected = Boolean(encoder) } = {}) {
   const input = cleanPlayground(body);
   if (body.mode !== 'mock' && body.mode !== 'real') throw new InputError('bad_mode', 'playground mode must be mock or real');
   if (body.mode === 'mock') {
     const result = projectPlayground(input, customIntents, scoringFor(input.text, effectiveIntents(customIntents)), allCatalogue);
-    return realtime ? { ...result, hops: playgroundHops(result, body.mode) } : result;
+    return realtime ? { ...result, hops: playgroundHops(result, body.mode, { ids: result.effectiveIntentIds, customIntents }) } : result;
   }
   const cfg = encoderConfig(env);
   if (!cfg.configured) {
@@ -125,15 +125,16 @@ export async function runPlayground({ body, customIntents = [], encoder, env = p
   const catalogueIntents = catalogue(customIntents).intents.map((row) => row.effective);
   if (!input.intentIds?.length && !allCatalogue && input.intentIds !== undefined) {
     const result = projectPlayground(input, customIntents, { scores: {}, source: 'encoder', model: MODEL, explanation: 'The effective selection is empty, so no local encoder call is needed. No recorded fallback.' }, allCatalogue);
-    return realtime ? { ...result, hops: playgroundHops(result, body.mode) } : result;
+    return realtime ? { ...result, hops: playgroundHops(result, body.mode, { ids: result.effectiveIntentIds, customIntents, empty: true }) } : result;
   }
+  const exchanges = [];
   try {
     const embed = encoder || createEncoder({ env });
-    const scopedEncoder = (text, intents) => allowEncoderDuringRun(cfg.origin, () => embed(text, intents));
+    const scopedEncoder = (text, intents) => allowEncoderDuringRun(cfg.origin, () => embed(text, intents, { onExchange: (exchange) => exchanges.push(exchange) }));
     // The whole catalogue supplies unticked look-alike evidence. Only the effective selection can produce a verdict.
     const scoring = await scopedEncoder(input.text, catalogueIntents);
     const result = projectPlayground(input, customIntents, { ...scoring, source: 'encoder', explanation: `Real local encoder (${scoring.model}): cosine similarity to each intent's best exemplar. No recorded fallback.` }, allCatalogue);
-    return realtime ? { ...result, hops: playgroundHops(result, body.mode) } : result;
+    return realtime ? { ...result, hops: playgroundHops(result, body.mode, { ids: result.effectiveIntentIds, customIntents, exchanges, injected }) } : result;
   } catch (error) {
     if (!error.status) error.status = error.code === 'encoder_timeout' ? 504 : 502;
     throw error;
@@ -153,11 +154,20 @@ export async function comparePlayground({ body, customIntents, encoder, env }) {
   return { mode: body.mode, rows, differences: rows.filter((row) => row.differs), wholeCatalogueExample: null };
 }
 
-export function playgroundHops(result, mode) {
+export function playgroundHops(result, mode, { ids = result.effectiveIntentIds, customIntents = [], exchanges = [], injected = false, empty = false } = {}) {
+  const readIds = ids.length ? ids : [...catalogue(customIntents).intents.map((row) => row.name)];
+  const intents = catalogue(customIntents).intents.filter((row) => readIds.includes(row.name)).map((row) => row.effective);
   const request = { method: 'POST', url: '/api/intents/playground', headers: { 'content-type': 'application/json' }, body: { text: result.text, intentIds: result.effectiveIntentIds, threshold: result.threshold, mode } };
-  const response = { status: 200, headers: { 'content-type': 'application/json' }, body: { verdict: result.verdict, winner: result.winner, score: result.score, runnerUp: result.runnerUp, runnerUpScore: result.runnerUpScore, evidence: result.evidence, excluded: result.excluded, context: result.context, source: result.source, model: result.model } };
-  return [
-    { n: 1, from: 'browser', to: 'encoder', kind: 'tool-dispatched', title: 'Score the request against the selected intents', request, response, verdict: 'info' },
-    { n: 2, from: 'encoder', to: 'browser', kind: 'intent-result', title: 'Return intent evidence, not a gateway decision', response: { status: 200, headers: { 'content-type': 'application/json' }, body: { verdict: result.verdict, context: result.context } }, verdict: 'info' },
+  const response = { status: 200, headers: { 'content-type': 'application/json' }, body: { verdict: result.verdict, winner: result.winner, score: result.score, effectiveWinner: result.effectiveWinner, effectiveScore: result.effectiveScore, runnerUp: result.runnerUp, runnerUpScore: result.runnerUpScore, evidence: result.evidence, excluded: result.excluded, context: result.context, source: result.source, model: result.model, summary: result.summary, explanation: result.explanation } };
+  const hops = [
+    { n: 1, from: 'agent', to: 'server', kind: 'guided', title: 'Local lab · in-process catalogue read', narrative: 'The lab reads the effective catalogue in process; this is not an HTTP request or a token flow.', fact: `${intents.length} catalogue definitions read`, provenance: 'local-lab', localOperation: { method: 'READ', url: 'in-process://intent-catalogue', body: { intentIds: readIds } }, response: { status: 200, body: { intents } }, verdict: 'info' },
+    { n: 2, from: 'browser', to: 'encoder', kind: 'tool-dispatched', title: `Lab request · ${result.source === 'recorded' ? 'recorded intent scores' : result.source === 'word-overlap' ? 'word-overlap stand-in' : 'real cosine scores requested'}`, narrative: result.explanation, fact: 'scores computed', provenance: result.source, request, response, verdict: 'info' },
   ];
+  if (mode === 'real') hops.push(empty
+    ? { n: 3, from: 'agent', to: 'server', kind: 'guided', title: 'Local lab · no encoder call', narrative: 'The effective selection is empty; no local encoder call occurred. No recorded fallback was used.', fact: 'encoder not called', provenance: 'local-lab', response: { status: 204, body: { reason: 'empty effective selection: no local encoder call occurred' } }, verdict: 'info' }
+    : injected
+      ? { n: 3, from: 'agent', to: 'server', kind: 'agent-reply', title: 'Local lab · injected audit', narrative: 'An injected scoring function supplied this synthetic test result; no HTTP request recorded.', fact: 'synthetic test evidence', provenance: 'local-lab-audit', localOperation: { method: 'READ', url: 'in-process://encoder-audit', body: { text: result.text, intentIds: readIds } }, response: { status: 200, body: { model: result.model, source: 'injected scoring function', evidence: 'Test-only scores; no encoder response observed.' } }, verdict: 'info' }
+      : { n: 3, from: 'encoder', to: 'agent', kind: 'agent-reply', title: 'Real local encoder · HTTP exchanges', narrative: 'Observed local HTTP exchanges returned cosine scores. No vectors are included in this evidence.', fact: `${exchanges.length} local HTTP requests observed`, provenance: 'real-response', request: { method: 'POST', url: exchanges.at(-1)?.url, body: { model: MODEL, inputCounts: exchanges.map((exchange) => exchange.inputCount) } }, response: { status: exchanges.at(-1)?.status, body: { model: result.model, evidence: 'The local encoder returned cosine scores for the request and catalogue exemplars.', attempts: exchanges } }, verdict: 'info' });
+  hops.push({ n: hops.length + 1, from: 'server', to: 'browser', kind: 'agent-reply', title: 'Lab response · verdict computed in process', narrative: result.summary, fact: result.verdict, provenance: 'local-lab', response, verdict: 'info' });
+  return hops;
 }

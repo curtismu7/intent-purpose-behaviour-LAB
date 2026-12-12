@@ -14,7 +14,7 @@ import { hostCheck, sameOriginWrites } from './safety.js';
 import { createHealth } from './health.js';
 import { loadCast, verticalFrom } from './cast.js';
 import { defaultMode, modeOf } from './config.js';
-import { buildStory } from './story.js';
+import { buildStory, buildPlaygroundStory } from './story.js';
 import { DIAGRAM_NAMES, buildDiagram } from './diagramData.js';
 import { InputError } from './call.js';
 import { validatePolicy } from './policy.js';
@@ -66,7 +66,7 @@ const writeStdout = (line) => { process.stdout.write(`${line}\n`); };
 export function createApp({ health = createHealth(), configFile = CONFIG, workspaces = createWorkspaces(), table = MOCK_TABLE, webDist = WEB_DIST, runLog = writeStdout, env = process.env, encoder = null } = {}) {
   const emit = createDecisionLog(runLog);
   const playgroundEncoder = encoder || createEncoder({ env });
-  const score = ({ body, ws, allCatalogue = false }) => runPlayground({ body, customIntents: workspaces.intents(ws), encoder: playgroundEncoder, env, allCatalogue, realtime: true });
+  const score = ({ body, ws, allCatalogue = false }) => runPlayground({ body, customIntents: workspaces.intents(ws), encoder: playgroundEncoder, env, allCatalogue, realtime: true, injected: Boolean(encoder) });
   const app = express();
   app.disable('x-powered-by');
   // 1. The response mask: everything that leaves through res.json (hops, echo, errors, state, story) is passed through maskDeep, strings and object keys, the
@@ -96,7 +96,9 @@ export function createApp({ health = createHealth(), configFile = CONFIG, worksp
   const castFor = (req) => loadCast(configFile, verticalOf(req));
   const noStore = (res) => res.set('Cache-Control', 'no-store');
   // customer.config.json is read on every request so editing it shows up on reload.
-  api.get('/story', (req, res) => { noStore(res); res.json(buildStory(castFor(req), verticalOf(req))); });
+  api.get('/story', async (req, res, next) => {
+    try { noStore(res); res.json(await buildPlaygroundStory(buildStory(castFor(req), verticalOf(req)))); } catch (error) { next(error); }
+  });
   api.get('/diagram', (req, res) => { noStore(res); res.json(buildDiagram(castFor(req), DIAGRAM_NAMES.includes(req.query.name) ? req.query.name : 'three-signals')); });
   // Rule 19: the mode is server-side and runtime-switchable. Default is IPB_LAB_MODE (mock unless configured); the header
   // toggle switches it per visit with POST /api/mode. Both modes are loopback-only with zero outbound calls, so Real

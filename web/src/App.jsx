@@ -7,7 +7,8 @@ import DiagramTab from "./components/DiagramTab";
 import IntentCatalogue from "./components/IntentCatalogue";
 import CustomerIntent from "./components/CustomerIntent";
 import TalkTrack from "./components/TalkTrack";
-import TopMenu, { applyFontSize } from "./top-menu/TopMenu";
+import { applyFontSize } from "./top-menu/TopMenu";
+import ShellBar from "./top-menu/ShellBar.jsx";
 import TalkTrackDialog from "./talk-track/TalkTrackDialog.jsx";
 import HelpDialog from "./help-dialog/HelpDialog.jsx";
 import { HELP_SECTIONS } from "./helpContent";
@@ -110,7 +111,7 @@ export default function App() {
     try { if (next === "auto") localStorage.removeItem(THEME_KEY); else localStorage.setItem(THEME_KEY, next); } catch { /* not remembered */ }
     setTheme(next);
   };
-  const select = (id) => { setTab(id); setRequested(null); try { window.history.replaceState(null, "", `#${id}`); } catch { /* ignore */ } };
+  const select = (id) => { try { window.history.replaceState(null, "", `#${id}`); } catch { /* ignore */ } setTab(id); setRequested(null); };
 
   useEffect(() => {
     const on = (e) => {
@@ -124,7 +125,8 @@ export default function App() {
 
   const reset = useCallback(async () => {
     const ok = await resetWorkspace().catch(() => false);
-    setTab("playground"); try { window.history.replaceState(null, "", "#playground"); } catch { /* storage unavailable */ }
+    try { window.history.replaceState(null, "", "#playground"); } catch { /* storage unavailable */ }
+    setTab("playground");
     setPolicy(story ? structuredClone(story.policyDefaults) : null);
     const signal = advanceReset();
     setResetMsg(ok ? "Reset: your workspace's runs and live baseline are cleared, the policy is back to default and the diagram is back in place." : "Reset failed on the server; the view was reset.");
@@ -134,41 +136,30 @@ export default function App() {
   const ready = story && mode && policy;
   return (
     <div className={`app${presenter ? " app--presenter" : ""}`}>
-      <header className="shell-bar" hidden={tab === "playground"} aria-hidden={tab === "playground"}>
-        <span className="shell-brand">
-          <span className="shell-logo" aria-hidden="true">IPB</span>
-          <h1>Intent Purpose Behaviour LAB</h1>
-          <span className="shell-badge" data-state={mode === "live" ? "live" : undefined} data-testid="mode" title={mode === "live" ? "Live: the local engine, loopback only" : mode === "mock" ? "Mock: pure tables" : undefined}>{mode === "live" ? "Live" : mode === "mock" ? "Mock" : "..."}</span>
-        </span>
-        {tab !== "playground" && <nav className="shell-nav" aria-label="Lab sections">
-          {TABS.map((t) => (
-            <a key={t.id} href={`#${t.id}`} aria-current={tab === t.id ? "page" : undefined}
-              onClick={(e) => { e.preventDefault(); select(t.id); }}>{t.label}</a>
-          ))}
-        </nav>}
-        {tab !== "playground" && <TopMenu
-          mode={{ value: mode === "live" ? "real" : "mock", onChange: (v) => setMode(v === "real" ? "live" : "mock"), realAvailable: true }}
-          vertical={{ value: vertical, onChange: setVertical, options: story ? story.verticals : ["airlines"] }}
-          theme={{ value: theme, onChange: pickTheme }}
-          fontSize={{ value: fontStep, onChange: setFontStep }}
-          present={{ active: presenter, onToggle: () => setPresenter((v) => !v), label: "Presenter (P)" }}
-          talkTrack={{ active: talkOpen, onToggle: () => setTalkOpen((v) => !v) }}
-          help={{ onClick: () => setHelpOpen(true), title: "What this lab is, and what is simulated" }}
-          version={LAB_VERSION}
-          onReset={reset}
-        >
-          <ShelfLink />
-          <VerifyMark id="intent-purpose-behaviour-lab" />
-        </TopMenu>}
-      </header>
-      <main className={tab === "playground" ? "intent-page" : "page"}>
-        {error && <p className="app-error" role="alert">Could not load the lab ({error}). Is the server running?</p>}
-        <p className="sr-only" role="status" aria-live="polite">{resetMsg}</p>
-        {!presenter && story && tab !== "playground" && <p className="intro">{story.intro}</p>}
-        <div className="intent-playground-host" hidden={tab !== "playground"} aria-hidden={tab !== "playground"}>
-          <IntentPlayground active={tab === "playground"} onBack={() => select("signals")} onReset={reset} resetSignal={resetSignal} modeNoticeSeen={Boolean(modeKnown && mode)} />
+      <h1 className="sr-only">Intent Purpose Behaviour LAB</h1>
+      {tab !== "playground" && <ShellBar
+        brand={{ mark: "IPB", name: "Intent Purpose Behaviour LAB", href: "#playground" }}
+        nav={{ items: TABS, current: tab, onSelect: select }}
+        mode={{ value: mode === "live" ? "real" : "mock", onChange: (v) => setMode(v === "real" ? "live" : "mock"), realAvailable: true }}
+        vertical={{ value: vertical, onChange: setVertical, options: story ? story.verticals : ["airlines"] }}
+        theme={{ value: theme, onChange: pickTheme }}
+        fontSize={{ value: fontStep, onChange: setFontStep }}
+        present={{ active: presenter, onToggle: () => setPresenter((v) => !v), label: "Presenter (P)" }}
+        talkTrack={{ active: talkOpen, onToggle: () => setTalkOpen((v) => !v) }}
+        help={{ onClick: () => setHelpOpen(true), title: "What this lab is, and what is simulated" }}
+        version={LAB_VERSION}
+        onReset={reset}
+        extra={<><ShelfLink /><VerifyMark id="intent-purpose-behaviour-lab" /></>}
+      />}
+      {error && <p className="app-error" role="alert">Could not load the lab ({error}). Is the server running?</p>}
+      <p className="sr-only" role="status" aria-live="polite">{resetMsg}</p>
+      <main className={tab === "playground" ? "playground-page" : "page"}>
+        <div hidden={tab !== "playground"}>
+          <IntentPlayground active={tab === "playground"} onBack={() => select("signals")} onReset={reset} resetSignal={resetSignal} modeNoticeSeen={Boolean(modeKnown && mode)} theme={{ value: theme, onChange: pickTheme }} fontSize={{ value: fontStep, onChange: setFontStep }} />
         </div>
-        {tab !== "playground" && <div id={`panel-${tab}`} className="tab-panel">
+        {tab !== "playground" && <>
+        {!presenter && story && <p className="intro">{story.intro}</p>}
+        <div id={`panel-${tab}`} className="tab-panel">
           {error ? null : !ready ? <p className="muted">Loading...</p> : (
             <>
               {presenter && tab !== "talk" && (
@@ -186,7 +177,8 @@ export default function App() {
               {tab === "talk" && <TalkTrack talk={story.talkTrack} />}
             </>
           )}
-        </div>}
+        </div>
+        </>}
       </main>
 
       <ModeModal mode={modeKnown && mode ? (mode === "live" ? "real" : "mock") : null} lines={MODE_LINES} storageKey="ipb-mode" />

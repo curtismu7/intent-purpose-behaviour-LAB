@@ -29,12 +29,12 @@ export function cosine(a, b) {
 export function createEncoder({ env = process.env, fetchFn = fetch } = {}) {
   const cfg = encoderConfig(env);
   let cached = { model: null, vectors: new Map() };
-  let updateInFlight = null;
+  const updateInFlights = new Map();
   const definitionKey = (intent) => createHash('sha256').update(JSON.stringify([intent.name, intent.exemplars])).digest('hex');
   vectorScores.embed = embed;
   return vectorScores;
 
-  async function embed(input) {
+  async function embed(input, { onExchange = null } = {}) {
     if (!cfg.configured) throw new EncoderError('encoder_not_configured', cfg.reason);
     // Keeping each request small bounds llama.cpp's batch work. The complete
     // result is returned only after every batch has passed the same validation.
@@ -48,6 +48,11 @@ export function createEncoder({ env = process.env, fetchFn = fetch } = {}) {
       let body;
       try {
         response = await fetchFn(cfg.endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ input: batch, model: MODEL }), redirect: 'error', signal });
+        if (onExchange) {
+          let payload = null;
+          try { payload = await response.clone().json(); } catch { /* the original stream reports malformed JSON itself */ }
+          await onExchange({ method: 'POST', url: cfg.endpoint, inputCount: batch.length, model: MODEL, status: response.status, responseModel: payload?.model || null });
+        }
         if (!response.ok) throw new EncoderError('encoder_unavailable', 'The local encoder returned an error. No Mock scores were substituted.');
         const reader = response.body.getReader();
         const chunks = [];
@@ -80,12 +85,14 @@ export function createEncoder({ env = process.env, fetchFn = fetch } = {}) {
     }
     return { model, vectors };
   }
-  async function prepare(intents, retry = false) {
+  async function prepare(intents, observer, retry = false) {
     if (intents.length > 1000) throw new EncoderError('too_many_definitions', 'Real scoring accepts at most 1000 effective definitions. No Mock scores were substituted.');
-    // A warm-up publishes an entirely new snapshot. Concurrent runs read either
-    // the previous complete snapshot or the next, never another run's mutations.
-    if (updateInFlight) {
-      try { await updateInFlight; } catch { /* the new run can retry its own missing vectors */ }
+    // A warm-up publishes an entirely new snapshot. Each catalogue cohort owns
+    // its request, so its HTTP audit is the run that actually performed that call.
+    const cohort = JSON.stringify(intents.map((intent) => [intent.name, intent.exemplars]));
+    const pending = updateInFlights.get(cohort);
+    if (pending) {
+      try { await pending; } catch { /* the new run can retry its own missing vectors */ }
     }
     const active = cached;
     const keys = intents.map(definitionKey);
@@ -94,7 +101,7 @@ export function createEncoder({ env = process.env, fetchFn = fetch } = {}) {
     if (missing.length) {
       const inputs = missing.flatMap((intent) => intent.exemplars);
       if (!inputs.length) throw new EncoderError('encoder_malformed', 'An intent has no exemplars to embed. No Mock scores were substituted.');
-      const update = embed(inputs).then((out) => {
+      const update = embed(inputs, { onExchange: observer }).then((out) => {
         if (active.model && out.model !== active.model) throw new EncoderError('encoder_malformed', 'The encoder changed its model between requests. No Mock scores were substituted.');
         const vectors = new Map(active.vectors);
         let at = 0;
@@ -106,25 +113,25 @@ export function createEncoder({ env = process.env, fetchFn = fetch } = {}) {
         // Commit only one complete, subsequently immutable snapshot.
         cached = { model: out.model, vectors };
         return cached;
-      }).finally(() => { updateInFlight = null; });
-      updateInFlight = update;
+      }).finally(() => { updateInFlights.delete(cohort); });
+      updateInFlights.set(cohort, update);
       prepared = await update;
     }
     // Another run may evict needed vectors, even from this run's full-size snapshot.
     // Re-fetch once; two maximal disjoint runs cannot both persist simultaneously.
     if (keys.some((key) => !prepared.vectors.has(key))) {
       if (retry) throw new EncoderError('encoder_malformed', 'The encoder did not retain every definition required by this run. No Mock scores were substituted.');
-      return prepare(intents, true);
+      return prepare(intents, observer, true);
     }
     return prepared;
   }
-  async function vectorScores(text, intents) {
-    const prepared = await prepare(intents);
-    const keys = intents.map(definitionKey);
-    const current = await embed([text]);
-    if (current.model !== prepared.model) throw new EncoderError('encoder_malformed', 'The encoder changed its model between requests. No Mock scores were substituted.');
-    const cachedVectors = keys.flatMap((key) => prepared.vectors.get(key));
-    if (cachedVectors.some((vector) => vector.length !== current.vectors[0].length)) throw new EncoderError('encoder_malformed', 'The encoder changed its embedding dimension between cached exemplars and the request. No Mock scores were substituted.');
-    return { model: current.model, scores: Object.fromEntries(intents.map((intent, index) => [intent.name, Math.max(0, ...prepared.vectors.get(keys[index]).map((v) => cosine(current.vectors[0], v)))])) };
+  async function vectorScores(text, intents, { onExchange: observer = null } = {}) {
+      const prepared = await prepare(intents, observer);
+      const keys = intents.map(definitionKey);
+      const current = await embed([text], { onExchange: observer });
+      if (current.model !== prepared.model) throw new EncoderError('encoder_malformed', 'The encoder changed its model between requests. No Mock scores were substituted.');
+      const cachedVectors = keys.flatMap((key) => prepared.vectors.get(key));
+      if (cachedVectors.some((vector) => vector.length !== current.vectors[0].length)) throw new EncoderError('encoder_malformed', 'The encoder changed its embedding dimension between cached exemplars and the request. No Mock scores were substituted.');
+      return { model: current.model, scores: Object.fromEntries(intents.map((intent, index) => [intent.name, Math.max(0, ...prepared.vectors.get(keys[index]).map((v) => cosine(current.vectors[0], v)))])) };
   }
 }

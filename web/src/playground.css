@@ -1,4 +1,6 @@
 /* PingAir playground layout only. Theme decisions belong to the vendored sheets. */
+.intent-playground { font-size: 0.875rem; }
+.intent-playground :is(p, label, legend, input, select, button, table, summary, li, code, output) { font-size: max(0.8125rem, 1em); }
 .intent-playground .intent-controls { display: grid; gap: 14px; min-width: 0; }
 .intent-playground .intent-mode { border-bottom: 1px solid var(--border); padding-bottom: 10px; }
 .intent-playground .intent-mode p { margin: 6px 0 0; }
@@ -8,23 +10,35 @@
 .intent-playground .intent-list label { align-items: flex-start; }
 .intent-playground .intent-list input { flex: 0 0 auto; }
 .intent-playground .intent-list .muted { display: block; margin-left: 26px; }
+.intent-playground .playground-verdict { display: grid; gap: 0.5rem; min-width: 0; margin-bottom: 0.75rem; padding: 0.875rem; border: 1px solid var(--border); border-top: 0.25rem solid var(--status-info); border-radius: 8px; background: var(--surface-2); color: var(--text); }
+.intent-playground .playground-verdict[data-state="acting"] { border-top-color: var(--status-warn); }
+.intent-playground .playground-verdict[data-state="ordinary"] { border-top-color: var(--status-info); }
+.intent-playground .playground-verdict[data-state="none"] { border-top-color: var(--muted); }
+.intent-playground .playground-verdict p { margin: 0; }
+.intent-playground .playground-verdict__result { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.625rem; }
+.intent-playground .playground-verdict__shape { font-size: 1.5rem; line-height: 1; }
+.intent-playground .playground-verdict__result strong { font-size: 1.5rem; line-height: 1.2; }
+.intent-playground .playground-verdict__result output { margin-left: auto; font: 700 1.25rem var(--font-mono); font-variant-numeric: tabular-nums; }
+.intent-playground .playground-verdict code { overflow-wrap: anywhere; }
 .intent-playground .intent-details { min-width: 0; }
 .intent-playground .intent-details__content { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; min-width: 0; padding: 16px 0; }
 .intent-playground .intent-evidence, .intent-playground .intent-compare { min-width: 0; }
 .intent-playground .intent-table-scroll { max-width: 100%; overflow-x: auto; }
-.intent-playground .intent-verdict { font-size: 16px; }
-.intent-playground .intent-verdict code { overflow-wrap: anywhere; }
 .intent-playground .intent-notice, .intent-playground .intent-error { border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--surface); color: var(--text); }
 .intent-playground .intent-error { position: sticky; bottom: 12px; z-index: 10; box-shadow: var(--shadow); color: var(--danger-text); }
 .intent-playground .intent-error button { margin-left: 10px; }
 .intent-playground .intent-compare tr[data-differs="true"] { box-shadow: inset 3px 0 0 var(--status-warn); }
-.intent-playground[data-active="false"] { display: none; }
 /* Console owns the agent attachment: its Chat slot is the layout's destination. */
 @media (max-width: 900px) {
   .intent-playground .intent-details__content { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 600px) {
+  .intent-playground .console-journey { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .intent-playground .console-journey strong, .intent-playground .console-journey span { display: block; }
+  .intent-playground .console-journey strong::after { content: ""; }
   .intent-playground .intent-details__content { padding: 10px 0; }
   .intent-playground .intent-controls { gap: 12px; }
+  /* In the stacked details page, reserve space for the kit's jump control above the verdict. */
+  .intent-playground .playground-verdict { margin-top: 3.5rem; }
   .intent-playground .intent-table-scroll table { min-width: 480px; }
 }

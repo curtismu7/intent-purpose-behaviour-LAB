@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import CallLine from "./CallLine";
 import { callOf, headerText, recordedDetail, statusOf } from "./calls";
@@ -6,6 +6,8 @@ import StepDetailPanel from "./StepDetailPanel";
 import SequenceView from "./SequenceView";
 import MovieReel from "./MovieReel";
 import CopyButton from "../agent-run/CopyButton";
+import RunRecord from "./RunRecord";
+import { runPlayground } from "../../../server/src/intentPlayground";
 // The raw CSS wrap contract is checked by test/evidence.test.mjs (Vite does not expose imported CSS here).
 
 const call = { n: 1, from: "agent", to: "gateway", kind: "gateway-check", title: "Call", narrative: "Call", fact: "sent", request: { method: "POST", url: "https://id.example/v1/check", headers: { Authorization: "Bearer actual-key-that-must-not-appear", "X-Trace": "abc" }, body: { amount: 120 } }, response: { status: 202 } };
@@ -13,6 +15,20 @@ const answer = { n: 2, from: "gateway", to: "agent", kind: "gateway-check", titl
 
 afterEach(cleanup);
 describe("recorded API call lines", () => {
+  test("playground catalogue reads and injected audits render as local operations, never recorded API calls", async () => {
+    const mock = await runPlayground({ body: { text: "anything", intentIds: ["self_service"], mode: "mock" }, realtime: true });
+    const real = await runPlayground({ body: { text: "anything", intentIds: ["self_service"], mode: "real" }, env: { IPB_INTENT_ENCODER_URL: "http://127.0.0.1:8771" }, encoder: async (_text, intents) => ({ model: "test-encoder", scores: Object.fromEntries(intents.map(({ name }) => [name, .2])) }), realtime: true });
+    for (const [hop, hops] of [[mock.hops[0], mock.hops], [real.hops[2], real.hops]]) {
+      cleanup();
+      expect(callOf(hop, hops).kind).toBe("none");
+      render(<><CallLine hop={hop} hops={hops} /><RunRecord hops={hops} /></>);
+      expect(screen.getByTestId("api-call")).toHaveTextContent("No API call");
+      expect(screen.getByTestId("api-call")).toHaveTextContent("No recorded request");
+      expect(within(screen.getByTestId(`rr-row-${hop.n}`)).getByText("No API call")).toBeInTheDocument();
+      expect(hop.localOperation.method).toBe("READ");
+      expect(`${hop.title} ${hop.narrative}`).toMatch(/local|injected/i);
+    }
+  });
   test("draws the recorded route, tool, answer, status and a hidden secret, never the secret value", () => {
     const h = { ...call, tool: "tools/call", request: { ...call.request, url: `https://id.example/${"long/".repeat(40)}`, headers: { ...call.request.headers, "X-Api-Key": "another-hidden-secret" } } };
     render(<CallLine hop={h} tool={h.tool} />);
